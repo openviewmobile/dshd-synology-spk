@@ -6,6 +6,16 @@
         "type": "textfield",
         "subitems": [
           {
+            "key": "DSHD_ACCESS_MODE",
+            "desc": "Access mode: lan (DSM account login) or local (loopback only)",
+            "defaultValue": "lan",
+            "validator": {
+              "minLength": 3,
+              "maxLength": 5,
+              "regexp": "/^(lan|local)$/"
+            }
+          },
+          {
             "key": "DSHD_DATA_DIR",
             "desc": "dsh home (under /volume)",
             "defaultValue": "/volume1/@appdata/dshd/native/home",
@@ -27,7 +37,7 @@
           },
           {
             "key": "DSHD_PORT",
-            "desc": "Loopback port",
+            "desc": "LAN / web port (lan) or loopback port (local)",
             "defaultValue": "3080",
             "validator": {
               "minLength": 4,
