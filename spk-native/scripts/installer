@@ -66,6 +66,12 @@ apply_wizard() {
     if valid_port "$DSHD_PORT"; then config_set DSHD_PORT "$DSHD_PORT"
     else warn "ignoring DSHD_PORT (must be 1025..65535)"; fi
   fi
+  if [ -n "${DSHD_ACCESS_MODE:-}" ]; then
+    case "$DSHD_ACCESS_MODE" in
+      lan|local) config_set DSHD_ACCESS_MODE "$DSHD_ACCESS_MODE" ;;
+      *) warn "ignoring DSHD_ACCESS_MODE (must be lan or local)" ;;
+    esac
+  fi
   if [ -n "${DSH_PUBLIC_URL:-}" ]; then
     if valid_url "$DSH_PUBLIC_URL"; then config_set DSH_PUBLIC_URL "$DSH_PUBLIC_URL"
     else warn "ignoring DSH_PUBLIC_URL"; fi

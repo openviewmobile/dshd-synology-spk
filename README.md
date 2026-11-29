@@ -67,22 +67,25 @@ checksums and known limitations.
 2. Open **Package Center → Manual Install** and select the file.
 3. Accept the third-party package warning.
 4. Keep the defaults, or choose a dsh home and workspace under `/volume*`.
-5. Start **DeepSeek Harness** and open the token URL:
+5. Start **DeepSeek Harness**. In 0.5.0 and later, the default LAN mode opens a
+   DSM-authenticated login page at:
+
+```text
+http://NAS_IP:3080/
+```
+
+Sign in with your DSM account; the gateway reads the dsh token in the background.
+No SSH or token copy is required.
+
+For the advanced, loopback-only mode, set `DSHD_ACCESS_MODE=local`, restart the
+package, and use the legacy token URL:
 
 ```bash
 sudo /usr/local/bin/dshd-token
-# or
-sudo /usr/local/bin/dshd status
 ```
 
-The token URL looks like:
-
-```text
-http://127.0.0.1:3080/?token=...
-```
-
-Open it from a browser on the NAS, or publish the UI through a reverse proxy.
-The token rotates when the package restarts.
+The token URL looks like `http://127.0.0.1:3080/?token=...`; it rotates when the
+package restarts.
 
 ### CLI
 
@@ -94,24 +97,28 @@ dshd doctor
 dshd restart
 ```
 
-`dshd doctor` checks the bundled runtime, data/workspace permissions, the loopback
-port, the token file, and the HTTP response.
+`dshd doctor` checks the bundled runtime, data/workspace permissions, the gateway
+and dsh ports, the token file, and the HTTP response.
 
 ## Architecture
 
 ```text
 Package Center
   └─ /var/packages/dshd/scripts/start-stop-status
+       ├─ dshd-gateway on 0.0.0.0:3080
+       │    ├─ DSM account login (SYNO.API.Auth)
+       │    └─ authenticated HTTP/WebSocket proxy
        └─ user dshd → target/runtime/node
             └─ dsh web --patch <workspace overlay>
-                 --host 127.0.0.1 --port 3080
+                 --host 127.0.0.1 --port 3081
                  ├─ home:      /volume1/@appdata/dshd/native/home
                  ├─ workspace: /volume1/@appdata/dshd/native/workspace
                  └─ token:     /var/packages/dshd/var/token-url.txt (0600)
 ```
 
 The package bundles the official Node 24 runtime and `@deepseek-ai/dsh`; it does
-not use DSM's Node or download anything at runtime. The build uses Docker only to
+not use DSM's Node or download anything at runtime. The gateway is a small
+Node process using only built-in modules; dsh remains loopback-only. The build uses Docker only to
 extract a reproducible Linux runtime — the installed package does not depend on
 Docker.
 
@@ -134,8 +141,11 @@ Edit `/var/packages/dshd/var/config.env` and restart the package.
 |---|---|---|
 | `DSHD_DATA_DIR` | `/volume1/@appdata/dshd/native/home` | dsh home |
 | `DSHD_WORKSPACE_DIR` | `/volume1/@appdata/dshd/native/workspace` | agent workspace |
-| `DSHD_PORT` | `3080` | loopback port |
-| `DSH_PUBLIC_URL` | `http://127.0.0.1:3080` | public origin used in token URLs |
+| `DSHD_ACCESS_MODE` | `lan` | `lan` = DSM login gateway; `local` = token-only loopback |
+| `DSHD_PORT` | `3080` | LAN gateway port in `lan` mode; loopback port in `local` mode |
+| `DSHD_DASH_PORT` | `3081` | internal dsh port in `lan` mode |
+| `DSM_API_URL` | `http://127.0.0.1:5000` | DSM WebAPI endpoint used for account login |
+| `DSH_PUBLIC_URL` | `http://127.0.0.1:3080` | dsh origin override |
 | `DSH_TRUSTED_HOST` | `127.0.0.1` | dsh Host/Origin allowlist |
 | `DSHD_START_TIMEOUT` | `300` | seconds to wait for the token |
 

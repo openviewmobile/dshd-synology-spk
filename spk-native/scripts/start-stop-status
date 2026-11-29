@@ -1,7 +1,9 @@
 #!/bin/sh
-# DSHD Native lifecycle: run dsh web directly as the package user.
+# DSHD Native lifecycle.
 #
-# Exit codes: 0 running, 3 stopped, 1 configuration/runtime error.
+# Default (lan): dsh listens on 127.0.0.1:3081 and a DSM-authenticated gateway
+# listens on the LAN port (3080). local mode keeps the original token-only,
+# loopback-only behavior.
 set -u
 umask 077
 
@@ -12,17 +14,23 @@ CONFIG_FILE="$PKG_VAR/config.env"
 TOKEN_FILE="$PKG_VAR/token-url.txt"
 STATUS_FILE="$PKG_VAR/status"
 PID_FILE="$PKG_VAR/dshd.pid"
+GATEWAY_PID_FILE="$PKG_VAR/gateway.pid"
 LOG_DIR="$PKG_VAR/log"
 LOG_FILE="$LOG_DIR/dsh.log"
+GATEWAY_LOG="$LOG_DIR/gateway.log"
 PROFILE_PATCH="$PKG_VAR/dshd-workspace.patch.yml"
 RUNTIME="$PKG_DEST/runtime"
 NODE="$RUNTIME/node"
 DSH_BIN="$RUNTIME/node_modules/@deepseek-ai/dsh/lib/bin.js"
+GATEWAY_JS="$PKG_DEST/gateway/gateway.js"
 TMP_ROOT="/dev/shm/$PKG_NAME"
 
 DSHD_DATA_DIR=""
 DSHD_WORKSPACE_DIR=""
 DSHD_PORT=""
+DSHD_DASH_PORT=""
+DSHD_ACCESS_MODE=""
+DSM_API_URL=""
 DSH_PUBLIC_URL=""
 DSH_TRUSTED_HOST=""
 DSHD_START_TIMEOUT="300"
@@ -40,15 +48,28 @@ load_config() {
   DSHD_DATA_DIR=$(config_value DSHD_DATA_DIR)
   DSHD_WORKSPACE_DIR=$(config_value DSHD_WORKSPACE_DIR)
   DSHD_PORT=$(config_value DSHD_PORT)
+  DSHD_DASH_PORT=$(config_value DSHD_DASH_PORT)
+  DSHD_ACCESS_MODE=$(config_value DSHD_ACCESS_MODE)
+  DSM_API_URL=$(config_value DSM_API_URL)
   DSH_PUBLIC_URL=$(config_value DSH_PUBLIC_URL)
   DSH_TRUSTED_HOST=$(config_value DSH_TRUSTED_HOST)
   DSHD_START_TIMEOUT=$(config_value DSHD_START_TIMEOUT)
   : "${DSHD_DATA_DIR:=$PKG_VAR/native/home}"
   : "${DSHD_WORKSPACE_DIR:=$PKG_VAR/native/workspace}"
   : "${DSHD_PORT:=3080}"
-  : "${DSH_PUBLIC_URL:=http://127.0.0.1:$DSHD_PORT}"
-  : "${DSH_TRUSTED_HOST:=127.0.0.1}"
+  : "${DSHD_ACCESS_MODE:=lan}"
+  : "${DSHD_DASH_PORT:=3081}"
+  : "${DSM_API_URL:=http://127.0.0.1:5000}"
   : "${DSHD_START_TIMEOUT:=300}"
+  case "$DSHD_ACCESS_MODE" in lan|local) ;; *) DSHD_ACCESS_MODE=lan ;; esac
+  if [ "$DSHD_ACCESS_MODE" = "local" ]; then
+    DSHD_DASH_PORT="$DSHD_PORT"
+    : "${DSH_PUBLIC_URL:=http://127.0.0.1:$DSHD_PORT}"
+    : "${DSH_TRUSTED_HOST:=127.0.0.1}"
+  else
+    DSH_PUBLIC_URL="http://127.0.0.1:$DSHD_DASH_PORT"
+    DSH_TRUSTED_HOST="127.0.0.1"
+  fi
   case "$DSHD_START_TIMEOUT" in ''|*[!0-9]*) DSHD_START_TIMEOUT=300 ;; esac
   return 0
 }
@@ -64,8 +85,17 @@ pid_alive() {
   kill -0 "$pid" 2>/dev/null
 }
 
+gateway_pid_alive() {
+  [ -f "$GATEWAY_PID_FILE" ] || return 1
+  pid=$(cat "$GATEWAY_PID_FILE" 2>/dev/null)
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null
+}
+
 probe_http() {
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$DSHD_PORT/" 2>/dev/null || true)
+  path="/"
+  [ "$DSHD_ACCESS_MODE" = "lan" ] && path="/__dshd/health"
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$DSHD_PORT$path" 2>/dev/null || true)
   printf '%s\n' "${code:-000}"
 }
 
@@ -78,39 +108,73 @@ write_token() {
   mv -f "$tmp" "$TOKEN_FILE"
 }
 
+valid_port() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$1" -ge 1025 ] && [ "$1" -le 65535 ]
+}
+
 preflight() {
   [ -x "$NODE" ] || { err "missing native runtime: $NODE"; return 1; }
   [ -f "$DSH_BIN" ] || { err "missing dsh entrypoint: $DSH_BIN"; return 1; }
   [ -f "$CONFIG_FILE" ] || { err "missing $CONFIG_FILE; reinstall the package"; return 1; }
-  case "$DSHD_PORT" in ''|*[!0-9]*) err "invalid DSHD_PORT: $DSHD_PORT"; return 1 ;; esac
-  [ "$DSHD_PORT" -ge 1025 ] && [ "$DSHD_PORT" -le 65535 ] ||
-    { err "DSHD_PORT must be 1025..65535"; return 1; }
+  valid_port "$DSHD_PORT" || { err "invalid DSHD_PORT: $DSHD_PORT"; return 1; }
+  valid_port "$DSHD_DASH_PORT" || { err "invalid DSHD_DASH_PORT: $DSHD_DASH_PORT"; return 1; }
+  if [ "$DSHD_ACCESS_MODE" = "lan" ]; then
+    [ "$DSHD_PORT" != "$DSHD_DASH_PORT" ] || { err "DSHD_PORT and DSHD_DASH_PORT must differ in lan mode"; return 1; }
+    [ -f "$GATEWAY_JS" ] || { err "missing gateway: $GATEWAY_JS"; return 1; }
+  fi
   mkdir -p "$DSHD_DATA_DIR" "$DSHD_WORKSPACE_DIR" "$LOG_DIR" 2>/dev/null || true
   [ -w "$DSHD_DATA_DIR" ] || { err "data directory is not writable: $DSHD_DATA_DIR"; return 1; }
   [ -w "$DSHD_WORKSPACE_DIR" ] || { err "workspace directory is not writable: $DSHD_WORKSPACE_DIR"; return 1; }
-  # dsh resolves its first-use workspace under <Documents>/deepseek-harness.
-  # DSM has no xdg-user-dir, so point Documents at the package home and make the
-  # fixed child name a symlink to the configured workspace.
   mkdir -p "$DSHD_DATA_DIR/deepseek-harness" 2>/dev/null || true
   if [ -L "$DSHD_DATA_DIR/deepseek-harness/default-workspace" ] || [ ! -e "$DSHD_DATA_DIR/deepseek-harness/default-workspace" ]; then
     ln -sfn "$DSHD_WORKSPACE_DIR" "$DSHD_DATA_DIR/deepseek-harness/default-workspace" 2>/dev/null || true
   fi
-  cat > "$PROFILE_PATCH" <<EOF
+  cat > "$PROFILE_PATCH" <<PATCH
 - id: workspace-controller
   config:
     documentsDirectory: $DSHD_DATA_DIR
-EOF
+PATCH
   chmod 0644 "$PROFILE_PATCH" 2>/dev/null || true
   mkdir -p "$TMP_ROOT" 2>/dev/null || true
   if [ -d "$TMP_ROOT" ] && [ -w "$TMP_ROOT" ]; then
     chmod 0700 "$TMP_ROOT" 2>/dev/null || true
   else
-    # Native addons cannot be mapped executable from /volume1 or /tmp on DSM.
     TMP_ROOT="$PKG_VAR/tmp"
     mkdir -p "$TMP_ROOT" 2>/dev/null || true
     err "warning: $TMP_ROOT is not executable; native addon loading may fail"
   fi
   return 0
+}
+
+start_gateway() {
+  [ "$DSHD_ACCESS_MODE" = "lan" ] || return 0
+  rm -f "$GATEWAY_PID_FILE"
+  [ -f "$GATEWAY_LOG" ] && mv -f "$GATEWAY_LOG" "$GATEWAY_LOG.1" 2>/dev/null || true
+  : > "$GATEWAY_LOG"
+  chmod 0600 "$GATEWAY_LOG" 2>/dev/null || true
+  log "starting DSM-authenticated gateway on 0.0.0.0:$DSHD_PORT"
+  DSHD_DASH_PORT="$DSHD_DASH_PORT" \
+  DSHD_GATEWAY_PORT="$DSHD_PORT" \
+  DSHD_TOKEN_FILE="$TOKEN_FILE" \
+  DSHD_GATEWAY_SECRET_FILE="$PKG_VAR/gateway.secret" \
+  DSM_API_URL="$DSM_API_URL" \
+    "$NODE" "$GATEWAY_JS" >> "$GATEWAY_LOG" 2>&1 &
+  gwpid=$!
+  printf '%s\n' "$gwpid" > "$GATEWAY_PID_FILE"
+  n=0
+  while [ "$n" -lt 15 ]; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$DSHD_PORT/__dshd/health" 2>/dev/null || true)
+    [ "$code" = "200" ] && return 0
+    kill -0 "$gwpid" 2>/dev/null || break
+    sleep 1
+    n=$((n + 1))
+  done
+  err "gateway failed to become ready; see $GATEWAY_LOG"
+  tail -n 40 "$GATEWAY_LOG" >&2 2>/dev/null || true
+  kill "$gwpid" 2>/dev/null || true
+  rm -f "$GATEWAY_PID_FILE"
+  return 1
 }
 
 do_start() {
@@ -121,15 +185,15 @@ do_start() {
     return 0
   fi
   preflight || { write_status failed "preflight failed"; return 1; }
-  rm -f "$TOKEN_FILE" "$PID_FILE" "$STATUS_FILE"
+  rm -f "$TOKEN_FILE" "$PID_FILE" "$STATUS_FILE" "$GATEWAY_PID_FILE"
   [ -f "$LOG_FILE" ] && mv -f "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null || true
   : > "$LOG_FILE"
   chmod 0600 "$LOG_FILE" 2>/dev/null || true
   chmod 0600 "$LOG_FILE.1" 2>/dev/null || true
   cd "$DSHD_WORKSPACE_DIR" || { err "cannot enter workspace: $DSHD_WORKSPACE_DIR"; return 1; }
-  log "starting dsh web on 127.0.0.1:$DSHD_PORT (native, cwd $DSHD_WORKSPACE_DIR)"
+  log "starting dsh web on 127.0.0.1:$DSHD_DASH_PORT (native, mode $DSHD_ACCESS_MODE, cwd $DSHD_WORKSPACE_DIR)"
   HOME="$DSHD_DATA_DIR" TMPDIR="$TMP_ROOT" \
-    "$NODE" "$DSH_BIN" web --patch "$PROFILE_PATCH" --host 127.0.0.1 --port "$DSHD_PORT" --no-open \
+    "$NODE" "$DSH_BIN" web --patch "$PROFILE_PATCH" --host 127.0.0.1 --port "$DSHD_DASH_PORT" --no-open \
       --public-url "$DSH_PUBLIC_URL" --trusted-host "$DSH_TRUSTED_HOST" \
     >> "$LOG_FILE" 2>&1 &
   pid=$!
@@ -140,9 +204,15 @@ do_start() {
       url=$(grep -o 'http[^ ]*?token=[^ ]*' "$LOG_FILE" 2>/dev/null | tail -n 1)
       if [ -n "$url" ]; then
         write_token "$url" || true
-        write_status running "token ready (native)"
-        log "ready; token URL written to $TOKEN_FILE"
-        return 0
+        if start_gateway; then
+          write_status running "ready (mode $DSHD_ACCESS_MODE)"
+          log "ready; open http://NAS_IP:$DSHD_PORT/ in a browser"
+          return 0
+        fi
+        kill "$pid" 2>/dev/null || true
+        rm -f "$PID_FILE" "$TOKEN_FILE"
+        write_status failed "gateway failed"
+        return 1
       fi
     fi
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -164,6 +234,15 @@ do_start() {
 
 do_stop() {
   load_config || true
+  if gateway_pid_alive; then
+    gwpid=$(cat "$GATEWAY_PID_FILE")
+    log "stopping gateway (pid $gwpid)"
+    kill "$gwpid" 2>/dev/null || true
+    n=0
+    while kill -0 "$gwpid" 2>/dev/null && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
+    kill -9 "$gwpid" 2>/dev/null || true
+  fi
+  rm -f "$GATEWAY_PID_FILE"
   if pid_alive; then
     pid=$(cat "$PID_FILE")
     log "stopping dsh (pid $pid)"
@@ -181,6 +260,10 @@ do_stop() {
 do_status() {
   load_config || return 3
   if pid_alive; then
+    if [ "$DSHD_ACCESS_MODE" = "lan" ] && ! gateway_pid_alive; then
+      write_status failed "dsh alive but gateway is not running"
+      return 1
+    fi
     code=$(probe_http)
     case "$code" in
       200|303|401) write_status running "status check"; return 0 ;;
@@ -198,12 +281,14 @@ do_doctor() {
   printf 'config: %s\nruntime: %s\n' "$CONFIG_FILE" "$NODE"
   [ -x "$NODE" ] && printf 'node: %s\n' "$("$NODE" -v 2>/dev/null)" || { printf 'node: MISSING\n'; rc=1; }
   [ -f "$DSH_BIN" ] && printf 'dsh: %s\n' "$(grep -m1 '"version"' "$RUNTIME/node_modules/@deepseek-ai/dsh/package.json" 2>/dev/null | sed 's/.*: *"//;s/".*//')" || { printf 'dsh: MISSING\n'; rc=1; }
-  printf 'data: %s\nworkspace: %s\nport: %s\npublic URL: %s\ntrusted host: %s\n' \
-    "$DSHD_DATA_DIR" "$DSHD_WORKSPACE_DIR" "$DSHD_PORT" "$DSH_PUBLIC_URL" "$DSH_TRUSTED_HOST"
+  printf 'access mode: %s\ndsh internal: 127.0.0.1:%s\npublic port: %s\n' "$DSHD_ACCESS_MODE" "$DSHD_DASH_PORT" "$DSHD_PORT"
+  [ "$DSHD_ACCESS_MODE" = "lan" ] && [ ! -f "$GATEWAY_JS" ] && { printf 'gateway: MISSING\n'; rc=1; }
+  printf 'data: %s\nworkspace: %s\n' "$DSHD_DATA_DIR" "$DSHD_WORKSPACE_DIR"
   [ -w "$DSHD_DATA_DIR" ] && printf 'data writable: yes\n' || { printf 'data writable: no\n'; rc=1; }
   [ -w "$DSHD_WORKSPACE_DIR" ] && printf 'workspace writable: yes\n' || { printf 'workspace writable: no\n'; rc=1; }
   if pid_alive; then
-    printf 'runtime: native process pid %s\n' "$(cat "$PID_FILE")"
+    printf 'dsh pid: %s\n' "$(cat "$PID_FILE")"
+    [ "$DSHD_ACCESS_MODE" = "lan" ] && printf 'gateway pid: %s\n' "$(cat "$GATEWAY_PID_FILE" 2>/dev/null || echo missing)"
     printf 'http: %s\n' "$(probe_http)"
   else
     printf 'process: stopped\n'

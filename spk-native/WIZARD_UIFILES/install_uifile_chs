@@ -1,10 +1,20 @@
 [
   {
-    "step_title": "DSHD 原生运行设置",
+    "step_title": "DeepSeek Harness 运行设置",
     "items": [
       {
         "type": "textfield",
         "subitems": [
+          {
+            "key": "DSHD_ACCESS_MODE",
+            "desc": "访问方式：lan（DSM 账号登录）或 local（仅本机）",
+            "defaultValue": "lan",
+            "validator": {
+              "minLength": 3,
+              "maxLength": 5,
+              "regexp": "/^(lan|local)$/"
+            }
+          },
           {
             "key": "DSHD_DATA_DIR",
             "desc": "dsh 主目录（/volume 下）",
@@ -27,7 +37,7 @@
           },
           {
             "key": "DSHD_PORT",
-            "desc": "Loopback 端口",
+            "desc": "局域网/网页端口（lan）或本机端口（local）",
             "defaultValue": "3080",
             "validator": {
               "minLength": 4,

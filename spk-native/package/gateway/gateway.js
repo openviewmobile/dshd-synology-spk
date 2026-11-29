@@ -1,0 +1,378 @@
+#!/usr/bin/env node
+'use strict';
+
+/*
+ * DSM-authenticated gateway for DSHD Native.
+ *
+ * dsh still listens on 127.0.0.1 only. This process exposes a small login page
+ * on the LAN port, verifies the user against DSM's SYNO.API.Auth endpoint, and
+ * then reverse-proxies the dsh UI/WebSocket with the dsh token injected server
+ * side. The token is never sent to the browser.
+ */
+
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const crypto = require('crypto');
+
+const DASH_PORT = Number(process.env.DSHD_DASH_PORT || 3081);
+const GATEWAY_PORT = Number(process.env.DSHD_GATEWAY_PORT || 3080);
+const TOKEN_FILE = process.env.DSHD_TOKEN_FILE || '/var/packages/dshd/var/token-url.txt';
+const SECRET_FILE = process.env.DSHD_GATEWAY_SECRET_FILE || '/var/packages/dshd/var/gateway.secret';
+const DSM_API_URL = process.env.DSM_API_URL || 'http://127.0.0.1:5000';
+const COOKIE = 'dshd_session';
+const MAX_AGE = 8 * 60 * 60;
+const ALLOW_PUBLIC = process.env.DSHD_GATEWAY_ALLOW_PUBLIC === '1';
+
+const failures = new Map();
+let dshCookie = '';
+let dshCookieAt = 0;
+let secret = '';
+
+function log(...args) {
+  console.log(new Date().toISOString(), ...args);
+}
+
+function readSecret() {
+  try {
+    const s = fs.readFileSync(SECRET_FILE, 'utf8').trim();
+    if (s) return s;
+  } catch (_) {}
+  const s = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(require('path').dirname(SECRET_FILE), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(SECRET_FILE, s + '\n', { mode: 0o600 });
+  } catch (e) {
+    log('cannot persist gateway secret:', e.message);
+  }
+  return s;
+}
+
+function sign(value) {
+  return crypto.createHmac('sha256', secret).update(value).digest('base64url');
+}
+
+function issueSession(user) {
+  const payload = Buffer.from(JSON.stringify({ u: user, exp: Math.floor(Date.now() / 1000) + MAX_AGE })).toString('base64url');
+  return payload + '.' + sign(payload);
+}
+
+function verifySession(value) {
+  if (!value || typeof value !== 'string') return null;
+  const i = value.lastIndexOf('.');
+  if (i < 1) return null;
+  const payload = value.slice(0, i);
+  const sig = value.slice(i + 1);
+  const expected = sign(payload);
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    if (!data.exp || data.exp < Math.floor(Date.now() / 1000)) return null;
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+
+function parseCookies(header) {
+  const out = {};
+  for (const pair of String(header || '').split(';')) {
+    const i = pair.indexOf('=');
+    if (i > 0) out[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+  }
+  return out;
+}
+
+function getSession(req) {
+  return verifySession(parseCookies(req.headers.cookie)[COOKIE]);
+}
+
+function cookieHeader(value, secure) {
+  return `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${MAX_AGE}${secure ? '; Secure' : ''}`;
+}
+
+function isPrivate(addr) {
+  if (!addr) return false;
+  if (addr === '::1' || addr.startsWith('127.') || addr.startsWith('fc') || addr.startsWith('fd') || addr.startsWith('fe80:')) return true;
+  if (addr.startsWith('::ffff:')) return isPrivate(addr.slice(7));
+  const p = addr.split('.').map(Number);
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n))) return false;
+  return p[0] === 10 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168);
+}
+
+function remoteAllowed(req) {
+  if (ALLOW_PUBLIC) return true;
+  // A DSM reverse proxy connects from loopback, so this still works for HTTPS
+  // publication while direct public access is rejected.
+  return isPrivate(req.socket.remoteAddress);
+}
+
+function readBody(req, limit = 8192) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function logFailure(ip) {
+  const now = Date.now();
+  const entry = failures.get(ip) || { count: 0, first: now };
+  if (now - entry.first > 5 * 60 * 1000) { entry.count = 0; entry.first = now; }
+  entry.count += 1;
+  failures.set(ip, entry);
+  return entry.count;
+}
+
+function loginAllowed(ip) {
+  const entry = failures.get(ip);
+  if (!entry) return true;
+  if (Date.now() - entry.first > 5 * 60 * 1000) { failures.delete(ip); return true; }
+  return entry.count < 8;
+}
+
+function requestJson(method, base, path, body) {
+  return new Promise((resolve, reject) => {
+    let url;
+    try { url = new URL(base); } catch (e) { reject(e); return; }
+    const lib = url.protocol === 'https:' ? https : http;
+    const data = body ? Buffer.from(body) : null;
+    const req = lib.request({
+      hostname: url.hostname,
+      port: url.port || (url.protocol === 'https:' ? 443 : 80),
+      path,
+      method,
+      timeout: 8000,
+      rejectUnauthorized: false,
+      headers: data ? {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': data.length,
+      } : {},
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch (_) { reject(new Error(`invalid DSM response (HTTP ${res.statusCode})`)); return; }
+        resolve(parsed);
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('DSM API timeout')));
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+async function dsmLogin(account, passwd, otp) {
+  const params = new URLSearchParams({
+    api: 'SYNO.API.Auth',
+    version: '6',
+    method: 'login',
+    account,
+    passwd,
+    session: 'DSHD',
+    format: 'sid',
+  });
+  if (otp) params.set('otp_code', otp);
+  const bases = [DSM_API_URL];
+  if (DSM_API_URL.startsWith('http://')) bases.push(DSM_API_URL.replace('http://', 'https://').replace(/:5000(\/|$)/, ':5001$1'));
+  let lastError = 'DSM authentication failed';
+  for (const base of bases) {
+    try {
+      const r = await requestJson('POST', base, '/webapi/auth.cgi', params.toString());
+      if (r && r.success && r.data && r.data.sid) return { ok: true };
+      lastError = (r && r.error && (r.error.code === 403 ? '需要两步验证，请在下方填写验证码' : `DSM 登录失败（错误码 ${r.error.code || 'unknown'}）`)) || lastError;
+    } catch (e) {
+      lastError = e.message;
+    }
+  }
+  return { ok: false, error: lastError };
+}
+
+function loginPage(error = '', starting = false) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeepSeek Harness</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(700px 500px at 80% 0%,#12304d,transparent 70%),#07101c;color:#f1f6ff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif}
+.card{width:min(420px,calc(100vw - 32px));background:#0e1a2b;border:1px solid #26364d;border-radius:18px;padding:30px;box-shadow:0 24px 80px rgba(0,0,0,.45)}
+.logo{width:54px;height:54px;border-radius:14px;background:#fff;display:grid;place-items:center;font-size:28px;margin-bottom:16px}
+h1{font-size:25px;letter-spacing:-.03em;margin:0 0 6px}p{color:#a9b7ca;font-size:14px;line-height:1.55;margin:0 0 20px}
+label{display:block;font-size:13px;color:#cbd5e1;margin:12px 0 6px}
+input{width:100%;padding:11px 12px;border-radius:9px;border:1px solid #31435d;background:#081321;color:#f1f6ff;font-size:15px;outline:none}
+input:focus{border-color:#67e8f9;box-shadow:0 0 0 3px rgba(103,232,249,.12)}
+button{width:100%;margin-top:18px;padding:12px;border:0;border-radius:9px;background:#67e8f9;color:#04121a;font-size:15px;font-weight:700;cursor:pointer}
+.err{background:#3b1320;color:#fecdd3;border:1px solid #7f1d3a;padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:12px}
+.note{font-size:12px;color:#7f8ea4;margin-top:16px;line-height:1.5}
+</style></head><body><main class="card">
+<div class="logo">🐋</div><h1>DeepSeek Harness</h1>
+<p>使用你的 DSM 账号登录。登录成功后会自动进入 AI 工作区，不需要复制 token。</p>
+${error ? `<div class="err">${error.replace(/[<>&"]/g, (c) => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]))}</div>` : ''}
+${starting ? '<div class="err">服务正在启动，请稍后重试。</div>' : ''}
+<form method="post" action="/__dshd/login">
+<label for="account">DSM 用户名</label><input id="account" name="account" autocomplete="username" required autofocus>
+<label for="passwd">DSM 密码</label><input id="passwd" name="passwd" type="password" autocomplete="current-password" required>
+<label for="otp">两步验证码（如已启用）</label><input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="可选">
+<button type="submit">登录并使用 DeepSeek Harness</button>
+</form>
+<p class="note">账号只用于向 NAS 本机的 DSM 认证，不会写入日志或 dsh 配置。建议仅在局域网使用；远程访问请通过 DSM HTTPS 反向代理。</p>
+</main></body></html>`;
+}
+
+function serveLogin(res, req, error = '', starting = false) {
+  const body = loginPage(error, starting);
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'" });
+  res.end(body);
+}
+
+function refreshDshCookie() {
+  let tokenUrl;
+  try {
+    tokenUrl = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+    if (!tokenUrl) return;
+    const u = new URL(tokenUrl);
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: DASH_PORT,
+      path: (u.pathname || '/') + (u.search || ''),
+      method: 'GET',
+      timeout: 8000,
+      headers: { Host: `127.0.0.1:${DASH_PORT}` },
+    }, (res) => {
+      const sc = res.headers['set-cookie'];
+      if (Array.isArray(sc) && sc.length) {
+        dshCookie = sc.map((x) => x.split(';')[0]).join('; ');
+        dshCookieAt = Date.now();
+        log('dsh session cookie refreshed');
+      }
+      res.resume();
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', (e) => log('token exchange failed:', e.message));
+    req.end();
+  } catch (e) {
+    log('token exchange unavailable:', e.message);
+  }
+}
+
+function proxyHttp(req, res) {
+  if (!dshCookie) { serveLogin(res, req, '', true); return; }
+  const headers = Object.assign({}, req.headers);
+  delete headers.cookie;
+  delete headers.host;
+  headers.host = `127.0.0.1:${DASH_PORT}`;
+  headers.cookie = dshCookie;
+  if (headers.origin) headers.origin = `http://127.0.0.1:${DASH_PORT}`;
+  if (headers.referer) headers.referer = String(headers.referer).replace(/^https?:\/\/[^/]+/, `http://127.0.0.1:${DASH_PORT}`);
+  const up = http.request({
+    hostname: '127.0.0.1',
+    port: DASH_PORT,
+    path: req.url,
+    method: req.method,
+    headers,
+    timeout: 0,
+  }, (ur) => {
+    const h = Object.assign({}, ur.headers);
+    delete h['set-cookie'];
+    if (h.location && h.location.startsWith(`http://127.0.0.1:${DASH_PORT}`)) h.location = h.location.slice(`http://127.0.0.1:${DASH_PORT}`.length) || '/';
+    res.writeHead(ur.statusCode || 502, h);
+    ur.pipe(res);
+  });
+  up.on('timeout', () => up.destroy(new Error('dsh timeout')));
+  up.on('error', (e) => {
+    log('proxy error:', e.message);
+    if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('DeepSeek Harness is not ready'); }
+  });
+  req.pipe(up);
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (!remoteAllowed(req)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('DeepSeek Harness is available on the local network only');
+      return;
+    }
+    const url = new URL(req.url, 'http://gateway.local');
+    if (url.pathname === '/__dshd/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
+    if (url.pathname === '/__dshd/logout') {
+      res.writeHead(302, { 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`, Location: '/' });
+      res.end();
+      return;
+    }
+    if (url.pathname === '/__dshd/login' && req.method === 'POST') {
+      const ip = req.socket.remoteAddress || 'unknown';
+      if (!loginAllowed(ip)) { serveLogin(res, req, '尝试次数过多，请 5 分钟后再试。'); return; }
+      const body = await readBody(req);
+      const form = new URLSearchParams(body);
+      const account = (form.get('account') || '').trim();
+      const passwd = form.get('passwd') || '';
+      const otp = (form.get('otp') || '').trim();
+      if (!account || !passwd) { serveLogin(res, req, '请输入 DSM 用户名和密码。'); return; }
+      const result = await dsmLogin(account, passwd, otp);
+      if (!result.ok) { logFailure(ip); serveLogin(res, req, result.error); return; }
+      failures.delete(ip);
+      const secure = req.headers['x-forwarded-proto'] === 'https';
+      res.writeHead(302, { 'Set-Cookie': cookieHeader(issueSession(account), secure), 'Location': '/' });
+      res.end();
+      return;
+    }
+    const session = getSession(req);
+    if (!session) {
+      if (url.pathname === '/' || req.headers.accept?.includes('text/html')) serveLogin(res, req);
+      else { res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('login required'); }
+      return;
+    }
+    proxyHttp(req, res);
+  } catch (e) {
+    log('request failed:', e.stack || e.message);
+    if (!res.headersSent) { res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('gateway error'); }
+  }
+});
+
+server.on('upgrade', (req, socket, head) => {
+  try {
+    if (!remoteAllowed(req) || !getSession(req) || !dshCookie) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
+    const headers = Object.assign({}, req.headers);
+    headers.host = `127.0.0.1:${DASH_PORT}`;
+    headers.cookie = dshCookie;
+    if (headers.origin) headers.origin = `http://127.0.0.1:${DASH_PORT}`;
+    if (headers.referer) headers.referer = String(headers.referer).replace(/^https?:\/\/[^/]+/, `http://127.0.0.1:${DASH_PORT}`);
+    const up = http.request({ hostname: '127.0.0.1', port: DASH_PORT, path: req.url, method: 'GET', headers });
+    up.on('upgrade', (ur, upSocket, upHead) => {
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\n`);
+      for (let i = 0; i < ur.rawHeaders.length; i += 2) socket.write(`${ur.rawHeaders[i]}: ${ur.rawHeaders[i + 1]}\r\n`);
+      socket.write('\r\n');
+      if (upHead && upHead.length) socket.write(upHead);
+      upSocket.pipe(socket);
+      socket.pipe(upSocket);
+      upSocket.on('error', () => socket.destroy());
+      socket.on('error', () => upSocket.destroy());
+    });
+    up.on('error', () => socket.destroy());
+    up.end();
+  } catch (_) {
+    socket.destroy();
+  }
+});
+
+secret = readSecret();
+if (!Number.isInteger(DASH_PORT) || !Number.isInteger(GATEWAY_PORT) || DASH_PORT < 1 || GATEWAY_PORT < 1) {
+  log('invalid port configuration');
+  process.exit(1);
+}
+server.listen(GATEWAY_PORT, '0.0.0.0', () => log(`gateway listening on 0.0.0.0:${GATEWAY_PORT} -> 127.0.0.1:${DASH_PORT}`));
+refreshDshCookie();
+setInterval(refreshDshCookie, 30 * 1000).unref();
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+process.on('SIGINT', () => server.close(() => process.exit(0)));

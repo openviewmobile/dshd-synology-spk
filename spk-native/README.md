@@ -1,4 +1,4 @@
-# DeepSeek Harness (SPK 0.4.0, no Docker)
+# DeepSeek Harness (SPK 0.5.0, no Docker)
 
 Runs headless dsh on DSM 7.2 as **a regular package-user process**, without Docker, Container
 Manager, or the `docker-project` worker. Suitable when you want to avoid Docker-in-Docker, or when
@@ -9,8 +9,9 @@ Container Manager is not available on the NAS.
 ```text
 Package Center
   └─ /var/packages/dshd/scripts/start-stop-status
+       ├─ dshd-gateway on 0.0.0.0:3080 (DSM login + HTTP/WebSocket proxy)
        └─ dshd user → target/runtime/node
-            └─ dsh web --patch <workspace overlay> --host 127.0.0.1 --port 3080
+            └─ dsh web --patch <workspace overlay> --host 127.0.0.1 --port 3081
                  ├─ home:      /volume1/@appdata/dshd/native/home
                  ├─ workspace: /volume1/@appdata/dshd/native/workspace
                  └─ token:     /var/packages/dshd/var/token-url.txt (0600)
@@ -20,7 +21,8 @@ Key points:
 
 - `target/runtime` bundles the official Node 24 + `@deepseek-ai/dsh`; it does not depend on DSM's
   Node/npm and does not download from the internet.
-- Listens only on `127.0.0.1:3080`; external publication must be handled by the DSM reverse proxy.
+- In `lan` mode, a DSM-authenticated gateway listens on the LAN at `0.0.0.0:3080`; dsh itself stays on `127.0.0.1:3081`.
+- In `local` mode, there is no gateway and dsh listens on `127.0.0.1:3080` with the token URL.
 - Runs as the package user `dshd` (not root); data directories are 0700, the token is 0600.
 - **DSM's `/volume1` and `/tmp` do not allow `mmap(PROT_EXEC)` for native addons**,
   so `TMPDIR` is fixed to `/dev/shm/dshd` (tmpfs, executable, readable only by the package user);
@@ -64,17 +66,20 @@ Note: the armv8 package has been verified for ELF architecture and SPK structure
 ## Installation
 
 ```bash
-sudo synopkg install /volume1/docker/dshd-0.4.0.spk
+sudo synopkg install /volume1/docker/dshd-0.5.0.spk
 sudo synopkg start dshd
-sudo /usr/local/bin/dshd-token
 ```
 
-You can also install manually from Package Center; the install wizard only asks for:
+Normal LAN mode: open `http://NAS_IP:3080/` and sign in with your DSM account.
+No SSH or token copy is needed.
 
+The install wizard asks for:
+
+- access mode (`lan` for the DSM login gateway, or `local` for loopback/token only)
 - dsh home (under `/volume`, default `/volume1/@appdata/dshd/native/home`)
 - Workspace (default `/volume1/@appdata/dshd/native/workspace`)
-- Loopback port (1025–65535, default 3080)
-- Public access URL, Trusted Host
+- LAN/web port (default 3080)
+- Public access URL, Trusted Host (advanced)
 
 > Custom data directories must already exist and be writable by `dshd`. The installer runs as the package user and cannot
 > create directories under the `/volume1` root; the default `@appdata/dshd/native` is created automatically.
@@ -97,8 +102,11 @@ sudo synopkg restart dshd        # or dshd restart
 |---|---|---|
 | `DSHD_DATA_DIR` | `/volume1/@appdata/dshd/native/home` | dsh home |
 | `DSHD_WORKSPACE_DIR` | `/volume1/@appdata/dshd/native/workspace` | agent workspace |
-| `DSHD_PORT` | `3080` | listens on 127.0.0.1 only |
-| `DSH_PUBLIC_URL` | `http://127.0.0.1:3080` | token URL / Web GUI origin |
+| `DSHD_ACCESS_MODE` | `lan` | DSM-authenticated gateway or `local` token mode |
+| `DSHD_PORT` | `3080` | LAN gateway port in `lan`; loopback port in `local` |
+| `DSHD_DASH_PORT` | `3081` | internal dsh port in `lan` mode |
+| `DSM_API_URL` | `http://127.0.0.1:5000` | DSM WebAPI login endpoint |
+| `DSH_PUBLIC_URL` | `http://127.0.0.1:3080` | dsh Web GUI origin |
 | `DSH_TRUSTED_HOST` | `127.0.0.1` | dsh Host/Origin validation |
 | `DSHD_START_TIMEOUT` | `300` | seconds to wait for the token |
 
@@ -153,7 +161,8 @@ Do not map 3080 to the router or the LAN.
 
 ## Limitations
 
-- No container isolation; the security boundary is the `dshd` package user, 0700 data directories, and loopback-only listening.
+- No container isolation; the security boundary is the `dshd` package user, 0700 data directories, the DSM-authenticated gateway, and loopback-only dsh listening.
+- LAN mode uses DSM username/password over the local network; use HTTPS via DSM reverse proxy for remote access.
 - First startup takes about 90–120 seconds on a QEMU TCG VirtualDSM; real hardware is usually faster.
 - `/dev/shm` must exist and be executable; this is a prerequisite for loading native addons on DSM.
 - The runtime is about 1 GB (SPK about 213 MB); separate x86_64 and armv8 packages are provided, and an upgrade package

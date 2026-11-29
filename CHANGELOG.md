@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 semantic versioning for package releases.
 
+## [0.5.0] - 2026-11-29
+
+### Added
+
+- Normal-user LAN mode: a small DSM-authenticated gateway on `0.0.0.0:3080`.
+  Users open `http://NAS_IP:3080/`, sign in with their DSM account (including
+  optional 2FA), and never copy a token.
+- `Package Center → Open` support through `adminport="3080"` in `INFO`.
+- Gateway HTTP/WebSocket proxy keeps dsh on `127.0.0.1:3081` and injects the
+  dsh token server-side.
+- `DSHD_ACCESS_MODE=lan|local`; `local` preserves the original token-only,
+  loopback-only behavior.
+- Install wizard option for access mode; gateway secret and logs under the
+  package var directory.
+- Gateway login rate limiting and private-network-only access by default.
+
+### Changed
+
+- dsh internal port is `3081` in LAN mode; the public gateway port is `3080`.
+- The package version is now 0.5.0; existing 0.4 data and workspace directories
+  are preserved.
+
+### Known limitations
+
+- DSM account login uses the DSM WebAPI on `http://127.0.0.1:5000` (with an
+  HTTPS 5001 fallback); real-DSM acceptance is still required.
+- LAN mode uses HTTP on the local network. Use a DSM HTTPS reverse proxy for
+  remote access.
+
 ## [0.4.0] - 2026-11-10
 
 ### Added
