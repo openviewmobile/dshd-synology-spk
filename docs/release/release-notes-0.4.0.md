@@ -15,8 +15,8 @@
 
 | File | Architecture | Size | SHA-256 |
 |---|---|---|---|
-| `dshd-0.4.0.spk` | x86_64 | ~213 MB | `4c08dd9a1ea5bc8bf47aa072512c4482c78d451f8846e6264eef3f092f0a2330` |
-| `dshd-0.4.0-armv8.spk` | armv8 | ~215 MB | `a4e1476aa415dfbeb4e3715f0ebd50d48c61013c7c234c11f008439c334f97ce` |
+| `dshd-0.4.0.spk` | x86_64 | ~213 MB | `e919d0e2c43f04a23d98ad4a10095238d3ceb36f8cbf2f0a41add6e7a8a28b96` |
+| `dshd-0.4.0-armv8.spk` | armv8 | ~215 MB | `d5d7a09aec8d66ef566b15968b08d93c26a4a5e615698e062366ea0f4c4b293e` |
 
 Verify before installing:
 
