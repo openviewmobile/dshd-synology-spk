@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 semantic versioning for package releases.
 
+## [0.5.2] - 2026-11-29
+
+### Fixed
+
+- Clear the legacy `DSM_API_URL=http://127.0.0.1:5000` value on upgrade so
+  auto-discovery can run.
+- Discover custom DSM HTTP/HTTPS ports from the DSM web-root redirect page on
+  ports 80/443, in addition to `/etc/synoinfo.conf`.
+- Try both HTTP and HTTPS root discovery endpoints.
+
 ## [0.5.1] - 2026-11-29
 
 ### Fixed
