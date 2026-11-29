@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 semantic versioning for package releases.
 
+## [0.6.1] - 2026-11-29
+
+### Added
+
+- Register `SYNO.SDS.Dshd.Application` as a DSM app entry and expose the
+  official-style URL `/?launchApp=SYNO.SDS.Dshd.Application` with a fallback
+  redirect to `/dshd/`.
+- Include `conf/applauncher` in the package.
+
 ## [0.6.0] - 2026-11-29
 
 ### Added

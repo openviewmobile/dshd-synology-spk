@@ -26,7 +26,7 @@ PKG_NAME="$(info package)"; VERSION="$(info version)"
 [[ "$VERSION" =~ ^[0-9][0-9A-Za-z._-]*$ ]] || die "invalid version"
 required=("$RUNTIME_DIR/node" "$RUNTIME_DIR/node_modules/@deepseek-ai/dsh/lib/bin.js"
   package/config.env.example package/gateway/gateway.js package/nginx/dshd.conf package/ui/index.html
-  conf/privilege conf/resource scripts/start-stop-status scripts/token scripts/dshd
+  conf/privilege conf/resource conf/applauncher scripts/start-stop-status scripts/token scripts/dshd
   scripts/installer scripts/postinst scripts/preinst scripts/preuninst
   scripts/preupgrade scripts/postupgrade
   WIZARD_UIFILES/install_uifile WIZARD_UIFILES/install_uifile_chs
@@ -45,7 +45,7 @@ grep -q 'docker-project' "$HERE/conf/resource" && die "native resource must not 
 
 mkdir -p "$OUT" "$TMP/conf" "$TMP/scripts"
 cp "$HERE/INFO" "$HERE/PACKAGE_ICON.PNG" "$HERE/PACKAGE_ICON_256.PNG" "$TMP/"
-cp "$HERE/conf/privilege" "$HERE/conf/resource" "$TMP/conf/"
+cp "$HERE/conf/privilege" "$HERE/conf/resource" "$HERE/conf/applauncher" "$TMP/conf/"
 cp "$HERE"/scripts/* "$TMP/scripts/"
 mkdir -p "$TMP/package"
 for entry in "$HERE/package"/*; do

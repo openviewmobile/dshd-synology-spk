@@ -1,0 +1,7 @@
+[
+  {
+    "enabled": true,
+    "dsm_app_name": "SYNO.SDS.Dshd.Application",
+    "id": "Dshd"
+  }
+]
