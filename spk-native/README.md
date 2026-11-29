@@ -73,6 +73,10 @@ sudo synopkg start dshd
 Normal LAN mode: open `http://NAS_IP:3080/` and sign in with your DSM account.
 No SSH or token copy is needed.
 
+The gateway first validates the existing DSM `id` cookie + `SynoToken` with
+`SYNO.Core.Desktop.Timeout/check` and reuses the DSM login. A DSM `Secure` cookie
+is not sent to a plain-HTTP gateway; use HTTPS (DSM reverse proxy) for full SSO.
+
 The install wizard asks for:
 
 - access mode (`lan` for the DSM login gateway, or `local` for loopback/token only)

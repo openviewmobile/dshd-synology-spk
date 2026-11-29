@@ -341,7 +341,7 @@ ${starting ? '<div class="err">服务正在启动，请稍后重试。</div>' : 
 <label for="otp">两步验证码（如已启用）</label><input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="可选">
 <button type="submit">登录并使用 DeepSeek Harness</button>
 </form>
-<p class="note">账号只用于向 NAS 本机的 DSM 认证，不会写入日志或 dsh 配置。建议仅在局域网使用；远程访问请通过 DSM HTTPS 反向代理。</p>
+<p class="note">网关会优先复用当前浏览器的 DSM 登录状态（DSM cookie + SynoToken）；只有拿不到该会话时才显示此表单。若已在 DSM 登录仍未自动进入，请通过 HTTPS 打开本页——DSM 的 Secure cookie 不会发送到 HTTP 3080。账号只用于 NAS 本机 DSM 认证，不写入日志或 dsh 配置。</p>
 </main></body></html>`;
 }
 
@@ -349,6 +349,71 @@ function serveLogin(res, req, error = '', starting = false) {
   const body = loginPage(error, starting);
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'" });
   res.end(body);
+}
+
+function dsmCookies(req) {
+  const all = parseCookies(req.headers.cookie);
+  const pass = {};
+  for (const [k, v] of Object.entries(all)) {
+    if (k === COOKIE) continue;
+    pass[k] = v;
+  }
+  return pass;
+}
+
+function requestDsmJson(base, path, headers, timeout = 4000) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(base); } catch (e) { reject(e); return; }
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path,
+      method: 'GET',
+      timeout,
+      rejectUnauthorized: false,
+      headers,
+    }, (res) => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { if (raw.length < 65536) raw += c; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(raw)); } catch (_) { reject(new Error(`non-JSON DSM response (HTTP ${res.statusCode})`)); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('DSM API timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function validateDsmSession(req) {
+  const cookies = dsmCookies(req);
+  const sid = cookies.id || cookies.sid;
+  if (!sid) return null;
+  const token = cookies.SynoToken || cookies.synotoken || '';
+  const cookieHeader = Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ');
+  const bases = await discoverBases();
+  for (const base of bases) {
+    const path = '/webapi/entry.cgi?api=SYNO.Core.Desktop.Timeout&version=1&method=check&_sid=' + encodeURIComponent(sid);
+    const headers = { Cookie: cookieHeader, Accept: 'application/json' };
+    if (token) headers['X-SYNO-TOKEN'] = token;
+    try {
+      const r = await requestDsmJson(base, path, headers);
+      if (r && r.success) return { user: 'DSM user' };
+      log('DSM SSO rejected:', base, 'code=' + (r && r.error && r.error.code));
+    } catch (e) {
+      log('DSM SSO probe failed:', base, e.message);
+    }
+  }
+  return null;
+}
+
+function ssoRedirect(res, req, user) {
+  const secure = req.headers['x-forwarded-proto'] === 'https';
+  res.writeHead(302, { 'Set-Cookie': cookieHeader(issueSession(user), secure), Location: req.url || '/' });
+  res.end();
 }
 
 function refreshDshCookie() {
@@ -445,6 +510,12 @@ const server = http.createServer(async (req, res) => {
     }
     const session = getSession(req);
     if (!session) {
+      // Official DSM apps share the DSM session cookie (id) and SynoToken.
+      // Reuse that session instead of asking the user for a second login.
+      if (req.method === 'GET' && (url.pathname === '/' || req.headers.accept?.includes('text/html'))) {
+        const sso = await validateDsmSession(req);
+        if (sso) { ssoRedirect(res, req, sso.user); return; }
+      }
       if (url.pathname === '/' || req.headers.accept?.includes('text/html')) serveLogin(res, req);
       else { res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('login required'); }
       return;

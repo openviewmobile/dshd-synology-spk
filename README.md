@@ -88,6 +88,12 @@ http://NAS_IP:3080/
 Sign in with your DSM account; the gateway reads the dsh token in the background.
 No SSH or token copy is required.
 
+The gateway first reuses the browser's existing DSM session (`id` cookie +
+`SynoToken`) and validates it with `SYNO.Core.Desktop.Timeout/check`. If DSM is
+already logged in, dsh opens without a second login. DSM `Secure` cookies are
+only sent over HTTPS, so use a DSM HTTPS reverse proxy (or TLS termination) for
+full SSO; the password form remains as a fallback on plain HTTP.
+
 For the advanced, loopback-only mode, set `DSHD_ACCESS_MODE=local`, restart the
 package, and use the legacy token URL:
 
