@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 semantic versioning for package releases.
 
+## [0.5.1] - 2026-11-29
+
+### Fixed
+
+- Use `/webapi/entry.cgi` for DSM 7 account login instead of assuming
+  `/webapi/auth.cgi`.
+- Do not silently fall through to `https://127.0.0.1:5001`; the DSM WebAPI
+  endpoint is configurable with `DSM_API_URL`, `DSM_API_FALLBACK_URL`, and
+  `DSM_HOST` for custom DSM ports or a gateway outside the NAS.
+- Fail a fresh install early when the requested gateway/internal ports are
+  already occupied.
+
 ## [0.5.0] - 2026-11-29
 
 ### Added
