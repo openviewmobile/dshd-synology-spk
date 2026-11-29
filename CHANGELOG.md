@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 semantic versioning for package releases.
 
+## [0.5.3] - 2026-11-29
+
+### Added
+
+- DSM single sign-on: the gateway reuses the browser's existing DSM `id`
+  cookie and `SynoToken`, validates the session with
+  `SYNO.Core.Desktop.Timeout/check`, and enters dsh without a second login.
+- The password form remains as a fallback when DSM's Secure cookie is not
+  available (for example, gateway served over plain HTTP).
+
+### Known limitations
+
+- A DSM `Secure` session cookie is not sent to an HTTP gateway. Use HTTPS
+  (DSM reverse proxy or TLS termination) for full SSO.
+
 ## [0.5.2] - 2026-11-29
 
 ### Fixed
