@@ -50,16 +50,24 @@ warning; review the source and build it yourself if you need a reproducible arti
 See [docs/release/release-notes-0.4.0.md](docs/release/release-notes-0.4.0.md) for
 checksums and known limitations.
 
-> **Normal-user mode is in 0.5.0 source.** The 0.4.0 release assets below still
-> use the token-only, loopback-only flow. Build `dist/dshd-0.5.0.spk` from the
-> current source to test the DSM-authenticated LAN gateway.
+## Normal mode (0.6.0+)
 
-> **Port 3080 may already be used by another service.** In LAN mode the package
-> refuses to start rather than binding a random port. Free 3080, or change
-> `DSHD_PORT` (gateway) and `DSHD_DASH_PORT` (internal dsh) in
-> `/var/packages/dshd/var/config.env`. Package Center's Open button is fixed to
-> the configured `adminport` (3080); if you change the port, open the URL shown
-> by `dshd doctor` manually.
+The normal mode uses the DSM HTTPS origin and a DSM nginx reverse proxy at
+`/dshd/`; there is no separate public port and no public URL/trusted-host
+setting. Users only choose a workspace during installation.
+
+Open **DeepSeek Harness** from the DSM desktop/Package Center. The URL is:
+
+```text
+https://NAS_DSM_HOST:DSM_HTTPS_PORT/dshd/
+```
+
+The gateway reuses the existing DSM `id` cookie and `SynoToken`, validates it
+with `SYNO.Core.Desktop.Timeout/check`, and skips the second login. Both dsh and
+the gateway remain loopback-only.
+
+For the advanced fallback, set `DSHD_ACCESS_MODE=local` and use
+`sudo /usr/local/bin/dshd-token`.
 
 ## Requirements
 
@@ -78,24 +86,19 @@ checksums and known limitations.
 2. Open **Package Center → Manual Install** and select the file.
 3. Accept the third-party package warning.
 4. Keep the defaults, or choose a dsh home and workspace under `/volume*`.
-5. Start **DeepSeek Harness**. In 0.5.0 and later, the default LAN mode opens a
-   DSM-authenticated login page at:
+5. Start **DeepSeek Harness** and open it from the DSM desktop/Package Center.
+   DSM nginx serves the UI at:
 
 ```text
-http://NAS_IP:3080/
+https://NAS_DSM_HOST:DSM_HTTPS_PORT/dshd/
 ```
 
-Sign in with your DSM account; the gateway reads the dsh token in the background.
-No SSH or token copy is required.
+No port selection, public URL, trusted host, SSH, or token copy is required.
+The gateway shares the DSM login cookie (`id` + `SynoToken`) and validates it
+with `SYNO.Core.Desktop.Timeout/check`.
 
-The gateway first reuses the browser's existing DSM session (`id` cookie +
-`SynoToken`) and validates it with `SYNO.Core.Desktop.Timeout/check`. If DSM is
-already logged in, dsh opens without a second login. DSM `Secure` cookies are
-only sent over HTTPS, so use a DSM HTTPS reverse proxy (or TLS termination) for
-full SSO; the password form remains as a fallback on plain HTTP.
-
-For the advanced, loopback-only mode, set `DSHD_ACCESS_MODE=local`, restart the
-package, and use the legacy token URL:
+For the advanced, loopback-only fallback, set `DSHD_ACCESS_MODE=local`, restart
+the package, and use:
 
 ```bash
 sudo /usr/local/bin/dshd-token
@@ -122,12 +125,14 @@ and dsh ports, the token file, and the HTTP response.
 ```text
 Package Center
   └─ /var/packages/dshd/scripts/start-stop-status
-       ├─ dshd-gateway on 0.0.0.0:3080
-       │    ├─ DSM account login (SYNO.API.Auth)
+       ├─ DSM nginx (same HTTPS origin as DSM)
+       │    └─ location /dshd/ → dshd-gateway (127.0.0.1:3081)
+       ├─ dshd-gateway
+       │    ├─ DSM cookie/SynoToken SSO
        │    └─ authenticated HTTP/WebSocket proxy
        └─ user dshd → target/runtime/node
             └─ dsh web --patch <workspace overlay>
-                 --host 127.0.0.1 --port 3081
+                 --host 127.0.0.1 --port 3082
                  ├─ home:      /volume1/@appdata/dshd/native/home
                  ├─ workspace: /volume1/@appdata/dshd/native/workspace
                  └─ token:     /var/packages/dshd/var/token-url.txt (0600)
@@ -158,9 +163,10 @@ Edit `/var/packages/dshd/var/config.env` and restart the package.
 |---|---|---|
 | `DSHD_DATA_DIR` | `/volume1/@appdata/dshd/native/home` | dsh home |
 | `DSHD_WORKSPACE_DIR` | `/volume1/@appdata/dshd/native/workspace` | agent workspace |
-| `DSHD_ACCESS_MODE` | `lan` | `lan` = DSM login gateway; `local` = token-only loopback |
-| `DSHD_PORT` | `3080` | LAN gateway port in `lan` mode; loopback port in `local` mode |
-| `DSHD_DASH_PORT` | `3081` | internal dsh port in `lan` mode |
+| `DSHD_ACCESS_MODE` | `dsm` | `dsm` = DSM HTTPS `/dshd/`; `local` = token-only loopback |
+| `DSHD_GATEWAY_PORT` | `3081` | loopback gateway port, never exposed directly |
+| `DSHD_DASH_PORT` | `3082` | loopback dsh port |
+| `DSHD_PORT` | `3080` | local-mode port only |
 | `DSM_API_URL` | empty | explicit DSM WebAPI endpoint; empty auto-detects conventional NAS-local endpoints |
 | `DSM_API_FALLBACK_URL` | empty | optional second DSM WebAPI endpoint |
 | `DSM_HOST` | empty | NAS hostname/IP used for auto-detection when `DSM_API_URL` is empty |

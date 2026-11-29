@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 semantic versioning for package releases.
 
+## [0.6.0] - 2026-11-29
+
+### Added
+
+- DSM-origin mode: DSM nginx serves `/dshd/` through the `web-config` worker,
+  so the UI uses the DSM HTTPS origin and shares DSM login state.
+- `dsmuidir` desktop/Package Center launcher; no `adminport`.
+- Loopback-only gateway (`127.0.0.1:3081`) and dsh (`127.0.0.1:3082`).
+- Automatic public URL discovery from the DSM hostname and HTTPS port.
+
+### Changed
+
+- The normal install wizard only asks for dsh home and workspace.
+- Removed public port, public URL, and trusted-host prompts from normal mode.
+- `lan` mode is migrated to `dsm`; legacy 3081 dsh config is moved to 3082.
+- Removed the public port registration resource.
+
+### Fixed
+
+- SSO can now receive DSM Secure cookies because the browser stays on the DSM
+  HTTPS origin.
+
+### Known limitations
+
+- `web-config` nginx integration requires DSM 7.2+ and must be validated on a
+  real DSM; the 0.6.0 package is not yet released.
+
 ## [0.5.3] - 2026-11-29
 
 ### Added

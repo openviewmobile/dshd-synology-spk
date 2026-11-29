@@ -25,7 +25,7 @@ PKG_NAME="$(info package)"; VERSION="$(info version)"
 [[ "$PKG_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid package id"
 [[ "$VERSION" =~ ^[0-9][0-9A-Za-z._-]*$ ]] || die "invalid version"
 required=("$RUNTIME_DIR/node" "$RUNTIME_DIR/node_modules/@deepseek-ai/dsh/lib/bin.js"
-  package/config.env.example package/port_conf/dshd.sc package/gateway/gateway.js
+  package/config.env.example package/gateway/gateway.js package/nginx/dshd.conf package/ui/index.html
   conf/privilege conf/resource scripts/start-stop-status scripts/token scripts/dshd
   scripts/installer scripts/postinst scripts/preinst scripts/preuninst
   scripts/preupgrade scripts/postupgrade
