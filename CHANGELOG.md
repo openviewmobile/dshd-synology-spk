@@ -15,6 +15,9 @@ semantic versioning for package releases.
   `DSM_HOST` for custom DSM ports or a gateway outside the NAS.
 - Fail a fresh install early when the requested gateway/internal ports are
   already occupied.
+- Auto-discover DSM HTTP/HTTPS ports from `/etc/synoinfo.conf` and the local
+  host interfaces when `DSM_API_URL` is empty; explicit configuration still wins.
+  Request Host headers are never used as a credential target.
 
 ## [0.5.0] - 2026-11-29
 
