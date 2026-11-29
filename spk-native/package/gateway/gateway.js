@@ -14,6 +14,7 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const crypto = require('crypto');
+const os = require('os');
 
 const DASH_PORT = Number(process.env.DSHD_DASH_PORT || 3081);
 const GATEWAY_PORT = Number(process.env.DSHD_GATEWAY_PORT || 3080);
@@ -175,6 +176,59 @@ function requestJson(method, base, path, body) {
   });
 }
 
+function readSynoPorts() {
+  const ports = [];
+  try {
+    const text = fs.readFileSync('/etc/synoinfo.conf', 'utf8');
+    for (const line of text.split('\n')) {
+      const m = line.match(/^(http_port|https_port|admin_port)="?([0-9]+)"?/);
+      if (!m) continue;
+      const port = Number(m[2]);
+      if (port >= 1 && port <= 65535) ports.push({ port, scheme: m[1] === 'https_port' ? 'https' : 'http' });
+    }
+  } catch (_) {}
+  return ports;
+}
+
+function discoverBases() {
+  if (DSM_API_URL) {
+    const bases = [DSM_API_URL];
+    if (DSM_API_FALLBACK_URL && DSM_API_FALLBACK_URL !== DSM_API_URL) bases.push(DSM_API_FALLBACK_URL);
+    return [...new Set(bases)];
+  }
+
+  const hosts = new Set(['127.0.0.1']);
+  if (DSM_HOST) hosts.add(DSM_HOST);
+  try {
+    const hn = os.hostname();
+    if (hn && hn !== 'localhost') hosts.add(hn);
+  } catch (_) {}
+  try {
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const item of list || []) {
+        if (item && item.family === 'IPv4' && !item.internal) hosts.add(item.address);
+      }
+    }
+  } catch (_) {}
+
+  const ports = readSynoPorts();
+  // Conventional DSM endpoints remain a fallback, never an assumption when
+  // DSM_API_URL/DSM_HOST is configured.
+  for (const p of [{ port: 5000, scheme: 'http' }, { port: 5001, scheme: 'https' }]) {
+    if (!ports.some((x) => x.port === p.port)) ports.push(p);
+  }
+
+  const bases = [];
+  for (const host of hosts) {
+    for (const p of ports) {
+      const authority = host.includes(':') ? `[${host}]` : host;
+      bases.push(`${p.scheme}://${authority}:${p.port}`);
+    }
+  }
+  const seen = new Set();
+  return bases.filter((u) => (seen.has(u) ? false : (seen.add(u), true)));
+}
+
 async function dsmLogin(account, passwd, otp) {
   const form = {
     api: 'SYNO.API.Auth',
@@ -186,24 +240,12 @@ async function dsmLogin(account, passwd, otp) {
   };
   if (otp) form.otp_code = otp;
 
-  // No network assumption is baked in:
-  // - DSM_API_URL is the authoritative endpoint when configured.
-  // - DSM_API_FALLBACK_URL is optional and explicit.
-  // - With no configuration, try the conventional NAS-local endpoints and,
-  //   if DSM_HOST is set, that host. Do not derive a credential target from
-  //   an untrusted Host header.
-  const bases = [];
-  if (DSM_API_URL) bases.push(DSM_API_URL);
-  if (DSM_API_FALLBACK_URL) bases.push(DSM_API_FALLBACK_URL);
-  if (!DSM_API_URL) {
-    bases.push('http://127.0.0.1:5000', 'https://127.0.0.1:5001');
-    if (DSM_HOST) {
-      bases.push(`http://${DSM_HOST}:5000`, `https://${DSM_HOST}:5001`);
-    }
-  }
+  // Explicit DSM_API_URL wins. Otherwise discover from DSM's port config and
+  // the local host interfaces; never from an untrusted request Host header.
+  const bases = discoverBases();
   const paths = ['/webapi/entry.cgi', '/webapi/auth.cgi'];
   const versions = ['7', '6'];
-  let lastError = 'DSM authentication failed';
+  let lastError = `DSM authentication failed; tried ${bases.join(', ') || 'no endpoint'}`;
   for (const base of bases) {
     for (const path of paths) {
       for (const version of versions) {
