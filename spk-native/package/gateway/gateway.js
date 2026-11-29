@@ -349,7 +349,7 @@ ${starting ? '<div class="err">服务正在启动，请稍后重试。</div>' : 
 
 function serveLogin(res, req, error = '', starting = false) {
   const body = loginPage(error, starting);
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'self'" });
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'" });
   res.end(body);
 }
 
@@ -455,6 +455,15 @@ function refreshDshCookie() {
   }
 }
 
+function upstreamPath(reqUrl) {
+  let u;
+  try { u = new URL(reqUrl, 'http://gateway.local'); } catch (_) { return reqUrl; }
+  if (URL_PREFIX && (u.pathname === URL_PREFIX || u.pathname.startsWith(URL_PREFIX + '/'))) {
+    u.pathname = u.pathname.slice(URL_PREFIX.length) || '/';
+  }
+  return u.pathname + u.search;
+}
+
 function proxyHttp(req, res) {
   if (!dshCookie) { serveLogin(res, req, '', true); return; }
   const headers = Object.assign({}, req.headers);
@@ -467,7 +476,7 @@ function proxyHttp(req, res) {
   const up = http.request({
     hostname: '127.0.0.1',
     port: DASH_PORT,
-    path: req.url,
+    path: upstreamPath(req.url),
     method: req.method,
     headers,
     timeout: 0,
@@ -475,8 +484,8 @@ function proxyHttp(req, res) {
     const h = Object.assign({}, ur.headers);
     delete h['set-cookie'];
     delete h['x-frame-options'];
-    h['x-frame-options'] = 'SAMEORIGIN';
     if (h.location && h.location.startsWith(`http://127.0.0.1:${DASH_PORT}`)) h.location = h.location.slice(`http://127.0.0.1:${DASH_PORT}`.length) || '/';
+    if (h.location && h.location.startsWith('/') && URL_PREFIX && !h.location.startsWith(URL_PREFIX + '/')) h.location = URL_PREFIX + h.location;
     res.writeHead(ur.statusCode || 502, h);
     ur.pipe(res);
   });
