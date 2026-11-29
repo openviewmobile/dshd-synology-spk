@@ -113,14 +113,45 @@ valid_port() {
   [ "$1" -ge 1025 ] && [ "$1" -le 65535 ]
 }
 
+port_listening() {
+  port="$1"
+  if command -v netstat >/dev/null 2>&1; then
+    netstat -ltn 2>/dev/null | awk -v p="$port" '
+      NR > 1 { addr=$4; sub(/.*[:.]/, "", addr); if (addr == p) found=1 }
+      END { exit(found ? 0 : 1) }'
+    return $?
+  fi
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null | awk -v p="$port" '
+      NR > 1 { addr=$4; sub(/.*[:.]/, "", addr); if (addr == p) found=1 }
+      END { exit(found ? 0 : 1) }'
+    return $?
+  fi
+  return 1
+}
+
+port_conflict_message() {
+  err "port $1 is already in use by another process"
+  err "free that port, or set DSHD_PORT/DSHD_DASH_PORT to free ports in $CONFIG_FILE"
+  err "run: sudo dshd doctor"
+}
+
 preflight() {
   [ -x "$NODE" ] || { err "missing native runtime: $NODE"; return 1; }
   [ -f "$DSH_BIN" ] || { err "missing dsh entrypoint: $DSH_BIN"; return 1; }
   [ -f "$CONFIG_FILE" ] || { err "missing $CONFIG_FILE; reinstall the package"; return 1; }
   valid_port "$DSHD_PORT" || { err "invalid DSHD_PORT: $DSHD_PORT"; return 1; }
   valid_port "$DSHD_DASH_PORT" || { err "invalid DSHD_DASH_PORT: $DSHD_DASH_PORT"; return 1; }
+  if port_listening "$DSHD_PORT"; then
+    port_conflict_message "$DSHD_PORT"
+    return 1
+  fi
   if [ "$DSHD_ACCESS_MODE" = "lan" ]; then
     [ "$DSHD_PORT" != "$DSHD_DASH_PORT" ] || { err "DSHD_PORT and DSHD_DASH_PORT must differ in lan mode"; return 1; }
+    if port_listening "$DSHD_DASH_PORT"; then
+      port_conflict_message "$DSHD_DASH_PORT"
+      return 1
+    fi
     [ -f "$GATEWAY_JS" ] || { err "missing gateway: $GATEWAY_JS"; return 1; }
   fi
   mkdir -p "$DSHD_DATA_DIR" "$DSHD_WORKSPACE_DIR" "$LOG_DIR" 2>/dev/null || true
@@ -282,6 +313,13 @@ do_doctor() {
   [ -x "$NODE" ] && printf 'node: %s\n' "$("$NODE" -v 2>/dev/null)" || { printf 'node: MISSING\n'; rc=1; }
   [ -f "$DSH_BIN" ] && printf 'dsh: %s\n' "$(grep -m1 '"version"' "$RUNTIME/node_modules/@deepseek-ai/dsh/package.json" 2>/dev/null | sed 's/.*: *"//;s/".*//')" || { printf 'dsh: MISSING\n'; rc=1; }
   printf 'access mode: %s\ndsh internal: 127.0.0.1:%s\npublic port: %s\n' "$DSHD_ACCESS_MODE" "$DSHD_DASH_PORT" "$DSHD_PORT"
+  if pid_alive; then
+    printf 'public port: listening (package process)\n'
+    [ "$DSHD_ACCESS_MODE" = "lan" ] && printf 'dsh port: listening (package process)\n'
+  else
+    if port_listening "$DSHD_PORT"; then printf 'public port: IN USE\n'; rc=1; else printf 'public port: free\n'; fi
+    if [ "$DSHD_ACCESS_MODE" = "lan" ] && port_listening "$DSHD_DASH_PORT"; then printf 'dsh port: IN USE\n'; rc=1; fi
+  fi
   [ "$DSHD_ACCESS_MODE" = "lan" ] && [ ! -f "$GATEWAY_JS" ] && { printf 'gateway: MISSING\n'; rc=1; }
   printf 'data: %s\nworkspace: %s\n' "$DSHD_DATA_DIR" "$DSHD_WORKSPACE_DIR"
   [ -w "$DSHD_DATA_DIR" ] && printf 'data writable: yes\n' || { printf 'data writable: no\n'; rc=1; }

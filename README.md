@@ -54,6 +54,13 @@ checksums and known limitations.
 > use the token-only, loopback-only flow. Build `dist/dshd-0.5.0.spk` from the
 > current source to test the DSM-authenticated LAN gateway.
 
+> **Port 3080 may already be used by another service.** In LAN mode the package
+> refuses to start rather than binding a random port. Free 3080, or change
+> `DSHD_PORT` (gateway) and `DSHD_DASH_PORT` (internal dsh) in
+> `/var/packages/dshd/var/config.env`. Package Center's Open button is fixed to
+> the configured `adminport` (3080); if you change the port, open the URL shown
+> by `dshd doctor` manually.
+
 ## Requirements
 
 - Synology DSM **7.2-64570 or newer**.
