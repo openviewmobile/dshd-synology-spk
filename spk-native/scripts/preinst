@@ -1,6 +1,49 @@
 #!/bin/sh
-# Native package: no Docker image/project to seed.
+# Native package: fail early if the requested public gateway port is occupied.
+# This runs before package files are installed, so a conflicting install does
+# not leave a half-configured package behind.
 set -u
+
 PKG_VAR="${SYNOPKG_PKGVAR:-/var/packages/dshd/var}"
+PORT="${DSHD_PORT:-3080}"
+DASH_PORT="${DSHD_DASH_PORT:-3081}"
+
+port_listening() {
+  p="$1"
+  if command -v netstat >/dev/null 2>&1; then
+    netstat -ltn 2>/dev/null | awk -v p="$p" '
+      NR > 1 { addr=$4; sub(/.*[:.]/, "", addr); if (addr == p) found=1 }
+      END { exit(found ? 0 : 1) }'
+    return $?
+  fi
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null | awk -v p="$p" '
+      NR > 1 { addr=$4; sub(/.*[:.]/, "", addr); if (addr == p) found=1 }
+      END { exit(found ? 0 : 1) }'
+    return $?
+  fi
+  return 1
+}
+
+# An upgrade starts after DSM has stopped the installed package; do not block it
+# on a stale check during the transition. Fresh installs are checked.
+case "${SYNOPKG_PKG_STATUS:-INSTALL}" in
+  UPGRADE) ;;
+  *)
+    case "$PORT" in ''|*[!0-9]*) echo "dshd: invalid DSHD_PORT: $PORT" >&2; exit 1 ;; esac
+    case "$DASH_PORT" in ''|*[!0-9]*) echo "dshd: invalid DSHD_DASH_PORT: $DASH_PORT" >&2; exit 1 ;; esac
+    if port_listening "$PORT"; then
+      echo "dshd: TCP port $PORT is already in use by another service." >&2
+      echo "dshd: go back in the install wizard and choose a free port, then retry." >&2
+      exit 1
+    fi
+    if [ "$PORT" != "$DASH_PORT" ] && port_listening "$DASH_PORT"; then
+      echo "dshd: internal dsh port $DASH_PORT is already in use." >&2
+      echo "dshd: choose a different DSHD_DASH_PORT or free that port." >&2
+      exit 1
+    fi
+    ;;
+esac
+
 mkdir -p "$PKG_VAR/log" "$PKG_VAR/home" "$PKG_VAR/workspace" 2>/dev/null || true
 exit 0
