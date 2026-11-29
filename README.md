@@ -155,7 +155,9 @@ Edit `/var/packages/dshd/var/config.env` and restart the package.
 | `DSHD_ACCESS_MODE` | `lan` | `lan` = DSM login gateway; `local` = token-only loopback |
 | `DSHD_PORT` | `3080` | LAN gateway port in `lan` mode; loopback port in `local` mode |
 | `DSHD_DASH_PORT` | `3081` | internal dsh port in `lan` mode |
-| `DSM_API_URL` | `http://127.0.0.1:5000` | DSM WebAPI endpoint used for account login |
+| `DSM_API_URL` | empty | explicit DSM WebAPI endpoint; empty auto-detects conventional NAS-local endpoints |
+| `DSM_API_FALLBACK_URL` | empty | optional second DSM WebAPI endpoint |
+| `DSM_HOST` | empty | NAS hostname/IP used for auto-detection when `DSM_API_URL` is empty |
 | `DSH_PUBLIC_URL` | `http://127.0.0.1:3080` | dsh origin override |
 | `DSH_TRUSTED_HOST` | `127.0.0.1` | dsh Host/Origin allowlist |
 | `DSHD_START_TIMEOUT` | `300` | seconds to wait for the token |

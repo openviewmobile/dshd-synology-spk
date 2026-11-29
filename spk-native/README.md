@@ -105,7 +105,9 @@ sudo synopkg restart dshd        # or dshd restart
 | `DSHD_ACCESS_MODE` | `lan` | DSM-authenticated gateway or `local` token mode |
 | `DSHD_PORT` | `3080` | LAN gateway port in `lan`; loopback port in `local` |
 | `DSHD_DASH_PORT` | `3081` | internal dsh port in `lan` mode |
-| `DSM_API_URL` | `http://127.0.0.1:5000` | DSM WebAPI login endpoint |
+| `DSM_API_URL` | empty | explicit DSM WebAPI login endpoint; empty auto-detects conventional NAS-local endpoints |
+| `DSM_API_FALLBACK_URL` | empty | optional second DSM WebAPI endpoint |
+| `DSM_HOST` | empty | NAS hostname/IP for auto-detection when `DSM_API_URL` is empty |
 | `DSH_PUBLIC_URL` | `http://127.0.0.1:3080` | dsh Web GUI origin |
 | `DSH_TRUSTED_HOST` | `127.0.0.1` | dsh Host/Origin validation |
 | `DSHD_START_TIMEOUT` | `300` | seconds to wait for the token |

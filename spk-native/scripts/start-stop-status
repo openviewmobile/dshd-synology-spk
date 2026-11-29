@@ -32,6 +32,7 @@ DSHD_DASH_PORT=""
 DSHD_ACCESS_MODE=""
 DSM_API_URL=""
 DSM_API_FALLBACK_URL=""
+DSM_HOST=""
 DSH_PUBLIC_URL=""
 DSH_TRUSTED_HOST=""
 DSHD_START_TIMEOUT="300"
@@ -53,6 +54,7 @@ load_config() {
   DSHD_ACCESS_MODE=$(config_value DSHD_ACCESS_MODE)
   DSM_API_URL=$(config_value DSM_API_URL)
   DSM_API_FALLBACK_URL=$(config_value DSM_API_FALLBACK_URL)
+  DSM_HOST=$(config_value DSM_HOST)
   DSH_PUBLIC_URL=$(config_value DSH_PUBLIC_URL)
   DSH_TRUSTED_HOST=$(config_value DSH_TRUSTED_HOST)
   DSHD_START_TIMEOUT=$(config_value DSHD_START_TIMEOUT)
@@ -61,7 +63,7 @@ load_config() {
   : "${DSHD_PORT:=3080}"
   : "${DSHD_ACCESS_MODE:=lan}"
   : "${DSHD_DASH_PORT:=3081}"
-  : "${DSM_API_URL:=http://127.0.0.1:5000}"
+  : "${DSM_API_URL:=}"
   : "${DSHD_START_TIMEOUT:=300}"
   case "$DSHD_ACCESS_MODE" in lan|local) ;; *) DSHD_ACCESS_MODE=lan ;; esac
   if [ "$DSHD_ACCESS_MODE" = "local" ]; then
@@ -193,6 +195,7 @@ start_gateway() {
   DSHD_GATEWAY_SECRET_FILE="$PKG_VAR/gateway.secret" \
   DSM_API_URL="$DSM_API_URL" \
   DSM_API_FALLBACK_URL="$DSM_API_FALLBACK_URL" \
+  DSM_HOST="$DSM_HOST" \
     "$NODE" "$GATEWAY_JS" >> "$GATEWAY_LOG" 2>&1 &
   gwpid=$!
   printf '%s\n' "$gwpid" > "$GATEWAY_PID_FILE"

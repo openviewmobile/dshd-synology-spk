@@ -19,7 +19,9 @@ const DASH_PORT = Number(process.env.DSHD_DASH_PORT || 3081);
 const GATEWAY_PORT = Number(process.env.DSHD_GATEWAY_PORT || 3080);
 const TOKEN_FILE = process.env.DSHD_TOKEN_FILE || '/var/packages/dshd/var/token-url.txt';
 const SECRET_FILE = process.env.DSHD_GATEWAY_SECRET_FILE || '/var/packages/dshd/var/gateway.secret';
-const DSM_API_URL = process.env.DSM_API_URL || 'http://127.0.0.1:5000';
+const DSM_API_URL = (process.env.DSM_API_URL || '').trim();
+const DSM_API_FALLBACK_URL = (process.env.DSM_API_FALLBACK_URL || '').trim();
+const DSM_HOST = (process.env.DSM_HOST || '').trim();
 const COOKIE = 'dshd_session';
 const MAX_AGE = 8 * 60 * 60;
 const ALLOW_PUBLIC = process.env.DSHD_GATEWAY_ALLOW_PUBLIC === '1';
@@ -183,15 +185,28 @@ async function dsmLogin(account, passwd, otp) {
     format: 'sid',
   };
   if (otp) form.otp_code = otp;
-  // DSM 7 exposes the API through entry.cgi; auth.cgi is kept as a fallback
-  // for older DSM builds. Do not silently jump to :5001: on many NAS units
-  // HTTPS is disabled and that only hides the real WebAPI error.
-  const bases = [DSM_API_URL];
-  if (process.env.DSM_API_FALLBACK_URL) bases.push(process.env.DSM_API_FALLBACK_URL);
+
+  // No network assumption is baked in:
+  // - DSM_API_URL is the authoritative endpoint when configured.
+  // - DSM_API_FALLBACK_URL is optional and explicit.
+  // - With no configuration, try the conventional NAS-local endpoints and,
+  //   if DSM_HOST is set, that host. Do not derive a credential target from
+  //   an untrusted Host header.
+  const bases = [];
+  if (DSM_API_URL) bases.push(DSM_API_URL);
+  if (DSM_API_FALLBACK_URL) bases.push(DSM_API_FALLBACK_URL);
+  if (!DSM_API_URL) {
+    bases.push('http://127.0.0.1:5000', 'https://127.0.0.1:5001');
+    if (DSM_HOST) {
+      bases.push(`http://${DSM_HOST}:5000`, `https://${DSM_HOST}:5001`);
+    }
+  }
+  const paths = ['/webapi/entry.cgi', '/webapi/auth.cgi'];
+  const versions = ['7', '6'];
   let lastError = 'DSM authentication failed';
   for (const base of bases) {
-    for (const path of ['/webapi/entry.cgi', '/webapi/auth.cgi']) {
-      for (const version of ['7', '6']) {
+    for (const path of paths) {
+      for (const version of versions) {
         const params = new URLSearchParams({ ...form, version });
         try {
           const r = await requestJson('POST', base, path, params.toString());
