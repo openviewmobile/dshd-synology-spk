@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 semantic versioning for package releases.
 
+## [0.6.2] - 2026-11-29
+
+### Fixed
+
+- Add `adminurl="/dshd/"` and the default DSM web entry so Package Center shows
+  an Open button even when the DSM UI launcher is not registered.
+
 ## [0.6.1] - 2026-11-29
 
 ### Added
