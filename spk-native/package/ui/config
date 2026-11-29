@@ -1,0 +1,22 @@
+{
+  "dshd.js": {
+    "SYNO.SDS.Dshd.Application": {
+      "type": "app",
+      "version": "0.6.3",
+      "hidden": false,
+      "allUsers": true,
+      "allowMultiInstance": false,
+      "allowStandalone": true,
+      "appWindow": "SYNO.SDS.Dshd.MainWindow",
+      "title": "DeepSeek Harness",
+      "icon": "images/dshd_{0}.png",
+      "depend": ["SYNO.SDS.Dshd.MainWindow"]
+    },
+    "SYNO.SDS.Dshd.MainWindow": {
+      "type": "lib",
+      "title": "DeepSeek Harness",
+      "icon": "images/dshd_{0}.png",
+      "depend": []
+    }
+  }
+}
