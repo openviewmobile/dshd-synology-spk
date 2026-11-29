@@ -174,26 +174,38 @@ function requestJson(method, base, path, body) {
 }
 
 async function dsmLogin(account, passwd, otp) {
-  const params = new URLSearchParams({
+  const form = {
     api: 'SYNO.API.Auth',
-    version: '6',
     method: 'login',
     account,
     passwd,
     session: 'DSHD',
     format: 'sid',
-  });
-  if (otp) params.set('otp_code', otp);
+  };
+  if (otp) form.otp_code = otp;
+  // DSM 7 exposes the API through entry.cgi; auth.cgi is kept as a fallback
+  // for older DSM builds. Do not silently jump to :5001: on many NAS units
+  // HTTPS is disabled and that only hides the real WebAPI error.
   const bases = [DSM_API_URL];
-  if (DSM_API_URL.startsWith('http://')) bases.push(DSM_API_URL.replace('http://', 'https://').replace(/:5000(\/|$)/, ':5001$1'));
+  if (process.env.DSM_API_FALLBACK_URL) bases.push(process.env.DSM_API_FALLBACK_URL);
   let lastError = 'DSM authentication failed';
   for (const base of bases) {
-    try {
-      const r = await requestJson('POST', base, '/webapi/auth.cgi', params.toString());
-      if (r && r.success && r.data && r.data.sid) return { ok: true };
-      lastError = (r && r.error && (r.error.code === 403 ? '需要两步验证，请在下方填写验证码' : `DSM 登录失败（错误码 ${r.error.code || 'unknown'}）`)) || lastError;
-    } catch (e) {
-      lastError = e.message;
+    for (const path of ['/webapi/entry.cgi', '/webapi/auth.cgi']) {
+      for (const version of ['7', '6']) {
+        const params = new URLSearchParams({ ...form, version });
+        try {
+          const r = await requestJson('POST', base, path, params.toString());
+          if (r && r.success && r.data && r.data.sid) return { ok: true };
+          const code = r && r.error && r.error.code;
+          if (code === 403) lastError = '需要两步验证，请在下方填写验证码';
+          else if (code === 400) lastError = 'DSM 用户名或密码错误';
+          else lastError = `DSM 登录失败（${base}${path}, version ${version}, code ${code || 'unknown'}）`;
+          log('DSM auth rejected:', base + path, 'v' + version, 'code=' + code);
+        } catch (e) {
+          lastError = `无法连接 DSM WebAPI（${base}）：${e.message}`;
+          log('DSM auth connection failed:', base + path, e.message);
+        }
+      }
     }
   }
   return { ok: false, error: lastError };
