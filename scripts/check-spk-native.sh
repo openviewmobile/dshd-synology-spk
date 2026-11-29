@@ -13,6 +13,8 @@ grep -Rqi 'docker\|container manager' "$SPK/conf/resource" && fail "native resou
 grep -q '^dsmuidir="ui"$' "$SPK/INFO" || fail "dsmuidir must be ui"
 [ -f "$SPK/package/nginx/dshd.conf" ] || fail "missing nginx config"
 [ -f "$SPK/package/ui/index.html" ] || fail "missing UI launcher"
+[ -f "$SPK/package/ui/config" ] || fail "missing UI config"
+[ -f "$SPK/package/ui/dshd.js" ] || fail "missing UI app JS"
 [ -f "$SPK/conf/applauncher" ] || fail "missing app launcher"
 grep -q '^dsmappname="SYNO.SDS.Dshd.Application"$' "$SPK/INFO" || fail "missing DSM app name"
 node --check "$SPK/package/gateway/gateway.js" 2>/dev/null || fail "gateway JavaScript syntax error"

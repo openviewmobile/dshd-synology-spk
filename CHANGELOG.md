@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 semantic versioning for package releases.
 
+## [0.6.3] - 2026-11-29
+
+### Fixed
+
+- Add a minimal DSM UI app registration (`ui/config`, `ui/index.conf`,
+  `ui/dshd.js`) so Package Center can resolve `SYNO.SDS.Dshd.Application` and
+  expose the app entry/Open button.
+
 ## [0.6.2] - 2026-11-29
 
 ### Fixed
