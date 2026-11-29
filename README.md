@@ -50,6 +50,10 @@ warning; review the source and build it yourself if you need a reproducible arti
 See [docs/release/release-notes-0.4.0.md](docs/release/release-notes-0.4.0.md) for
 checksums and known limitations.
 
+> **Normal-user mode is in 0.5.0 source.** The 0.4.0 release assets below still
+> use the token-only, loopback-only flow. Build `dist/dshd-0.5.0.spk` from the
+> current source to test the DSM-authenticated LAN gateway.
+
 ## Requirements
 
 - Synology DSM **7.2-64570 or newer**.
