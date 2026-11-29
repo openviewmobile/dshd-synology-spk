@@ -48,7 +48,7 @@ config_value() {
 }
 
 detect_public_url() {
-  host=$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)
+  host=$(hostname -s 2>/dev/null || hostname -f 2>/dev/null || hostname 2>/dev/null || true)
   case "$host" in ''|localhost|localhost.*) host=$(hostname -I 2>/dev/null | awk '{print $1}') ;; esac
   [ -n "$host" ] || host=127.0.0.1
   port=""
@@ -60,6 +60,7 @@ detect_public_url() {
   fi
   if [ -z "$port" ]; then
     page=$(curl -k -sS --max-time 2 http://127.0.0.1/ 2>/dev/null || true)
+    [ -n "$page" ] || page=$(curl -k -sS --max-time 2 https://127.0.0.1/ 2>/dev/null || true)
     port=$(printf '%s' "$page" | sed -n 's/.*name="https"[^>]*value="\([0-9][0-9]*\)".*/\1/p' | head -n 1)
   fi
   : "${port:=5001}"
