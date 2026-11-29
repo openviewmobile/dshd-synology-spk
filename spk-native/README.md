@@ -1,4 +1,4 @@
-# DeepSeek Harness (SPK 0.5.0, no Docker)
+# DeepSeek Harness (SPK 0.6.0, no Docker)
 
 Runs headless dsh on DSM 7.2 as **a regular package-user process**, without Docker, Container
 Manager, or the `docker-project` worker. Suitable when you want to avoid Docker-in-Docker, or when
@@ -9,9 +9,10 @@ Container Manager is not available on the NAS.
 ```text
 Package Center
   └─ /var/packages/dshd/scripts/start-stop-status
-       ├─ dshd-gateway on 0.0.0.0:3080 (DSM login + HTTP/WebSocket proxy)
+       ├─ DSM nginx /dshd/ (same HTTPS origin; web-config worker)
+       ├─ dshd-gateway on 127.0.0.1:3081 (DSM SSO + HTTP/WebSocket proxy)
        └─ dshd user → target/runtime/node
-            └─ dsh web --patch <workspace overlay> --host 127.0.0.1 --port 3081
+            └─ dsh web --patch <workspace overlay> --host 127.0.0.1 --port 3082
                  ├─ home:      /volume1/@appdata/dshd/native/home
                  ├─ workspace: /volume1/@appdata/dshd/native/workspace
                  └─ token:     /var/packages/dshd/var/token-url.txt (0600)
@@ -21,7 +22,7 @@ Key points:
 
 - `target/runtime` bundles the official Node 24 + `@deepseek-ai/dsh`; it does not depend on DSM's
   Node/npm and does not download from the internet.
-- In `lan` mode, a DSM-authenticated gateway listens on the LAN at `0.0.0.0:3080`; dsh itself stays on `127.0.0.1:3081`.
+- In `dsm` mode, DSM nginx serves `/dshd/` on the DSM HTTPS origin; gateway and dsh stay on loopback.
 - In `local` mode, there is no gateway and dsh listens on `127.0.0.1:3080` with the token URL.
 - Runs as the package user `dshd` (not root); data directories are 0700, the token is 0600.
 - **DSM's `/volume1` and `/tmp` do not allow `mmap(PROT_EXEC)` for native addons**,
@@ -46,7 +47,7 @@ Docker is required only at **build time** to extract a reproducible Node + dsh r
 # 1. Generate spk-native/package/runtime (about 1 GB, gitignored)
 scripts/build-native-runtime.sh
 
-# 2. Generate dist/dshd-0.4.0.spk (about 213 MB)
+# 2. Generate dist/dshd-0.6.0.spk (about 213 MB)
 spk-native/build-spk.sh
 
 # Static checks
@@ -58,7 +59,7 @@ armv8 uses the same set of scripts, with its runtime kept separately in `package
 
 ```bash
 make native-armv8-runtime   # linux/arm64 image + extract the runtime
-make native-armv8-spk       # dist/dshd-0.4.0-armv8.spk
+make native-armv8-spk       # dist/dshd-0.6.0-armv8.spk
 ```
 
 Note: the armv8 package has been verified for ELF architecture and SPK structure on the build machine (Apple Silicon), but has not yet passed boot acceptance on a real ARM Synology or VM.
@@ -66,16 +67,13 @@ Note: the armv8 package has been verified for ELF architecture and SPK structure
 ## Installation
 
 ```bash
-sudo synopkg install /volume1/docker/dshd-0.5.0.spk
+sudo synopkg install /volume1/docker/dshd-0.6.0.spk
 sudo synopkg start dshd
 ```
 
-Normal LAN mode: open `http://NAS_IP:3080/` and sign in with your DSM account.
-No SSH or token copy is needed.
-
-The gateway first validates the existing DSM `id` cookie + `SynoToken` with
-`SYNO.Core.Desktop.Timeout/check` and reuses the DSM login. A DSM `Secure` cookie
-is not sent to a plain-HTTP gateway; use HTTPS (DSM reverse proxy) for full SSO.
+Normal mode: open the DSM desktop shortcut or `https://NAS:DSM_HTTPS_PORT/dshd/`.
+The gateway validates the existing DSM `id` cookie + `SynoToken` and reuses the
+DSM login; no separate port, public URL, trusted host, or token is required.
 
 The install wizard asks for:
 
@@ -106,9 +104,10 @@ sudo synopkg restart dshd        # or dshd restart
 |---|---|---|
 | `DSHD_DATA_DIR` | `/volume1/@appdata/dshd/native/home` | dsh home |
 | `DSHD_WORKSPACE_DIR` | `/volume1/@appdata/dshd/native/workspace` | agent workspace |
-| `DSHD_ACCESS_MODE` | `lan` | DSM-authenticated gateway or `local` token mode |
-| `DSHD_PORT` | `3080` | LAN gateway port in `lan`; loopback port in `local` |
-| `DSHD_DASH_PORT` | `3081` | internal dsh port in `lan` mode |
+| `DSHD_ACCESS_MODE` | `dsm` | `dsm` = DSM HTTPS `/dshd/`; `local` = token-only loopback |
+| `DSHD_GATEWAY_PORT` | `3081` | loopback gateway port |
+| `DSHD_DASH_PORT` | `3082` | loopback dsh port |
+| `DSHD_PORT` | `3080` | local-mode port only |
 | `DSM_API_URL` | empty | explicit DSM WebAPI login endpoint; empty auto-detects conventional NAS-local endpoints |
 | `DSM_API_FALLBACK_URL` | empty | optional second DSM WebAPI endpoint |
 | `DSM_HOST` | empty | NAS hostname/IP for auto-detection when `DSM_API_URL` is empty |

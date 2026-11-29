@@ -5,8 +5,8 @@
 set -u
 
 PKG_VAR="${SYNOPKG_PKGVAR:-/var/packages/dshd/var}"
-PORT="${DSHD_PORT:-3080}"
-DASH_PORT="${DSHD_DASH_PORT:-3081}"
+PORT="${DSHD_GATEWAY_PORT:-3081}"
+DASH_PORT="${DSHD_DASH_PORT:-3082}"
 
 port_listening() {
   p="$1"
@@ -33,13 +33,13 @@ case "${SYNOPKG_PKG_STATUS:-INSTALL}" in
     case "$PORT" in ''|*[!0-9]*) echo "dshd: invalid DSHD_PORT: $PORT" >&2; exit 1 ;; esac
     case "$DASH_PORT" in ''|*[!0-9]*) echo "dshd: invalid DSHD_DASH_PORT: $DASH_PORT" >&2; exit 1 ;; esac
     if port_listening "$PORT"; then
-      echo "dshd: TCP port $PORT is already in use by another service." >&2
-      echo "dshd: go back in the install wizard and choose a free port, then retry." >&2
+      echo "dshd: internal gateway port $PORT is already in use by another service." >&2
+      echo "dshd: stop the conflicting service and retry the installation." >&2
       exit 1
     fi
     if [ "$PORT" != "$DASH_PORT" ] && port_listening "$DASH_PORT"; then
       echo "dshd: internal dsh port $DASH_PORT is already in use." >&2
-      echo "dshd: choose a different DSHD_DASH_PORT or free that port." >&2
+      echo "dshd: stop the conflicting service and retry the installation." >&2
       exit 1
     fi
     ;;

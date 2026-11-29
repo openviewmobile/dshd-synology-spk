@@ -1,11 +1,24 @@
 {
-  "port-config": {
-    "protocol-file": "port_conf/dshd.sc"
-  },
   "usr-local-linker": {
     "bin": [
       "bin/dshd",
       "bin/dshd-token"
     ]
+  },
+  "web-config": {
+    "nginx-static-config": {
+      "enable": [
+        {
+          "type": "dsm",
+          "relpath": "nginx/dshd.conf"
+        }
+      ],
+      "disable": [
+        {
+          "type": "dsm",
+          "relpath": "nginx/dshd.conf"
+        }
+      ]
+    }
   }
 }

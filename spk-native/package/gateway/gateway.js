@@ -16,8 +16,8 @@ const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
 
-const DASH_PORT = Number(process.env.DSHD_DASH_PORT || 3081);
-const GATEWAY_PORT = Number(process.env.DSHD_GATEWAY_PORT || 3080);
+const DASH_PORT = Number(process.env.DSHD_DASH_PORT || 3082);
+const GATEWAY_PORT = Number(process.env.DSHD_GATEWAY_PORT || 3081);
 const TOKEN_FILE = process.env.DSHD_TOKEN_FILE || '/var/packages/dshd/var/token-url.txt';
 const SECRET_FILE = process.env.DSHD_GATEWAY_SECRET_FILE || '/var/packages/dshd/var/gateway.secret';
 const DSM_API_URL = (process.env.DSM_API_URL || '').trim();
@@ -26,6 +26,8 @@ const DSM_HOST = (process.env.DSM_HOST || '').trim();
 const COOKIE = 'dshd_session';
 const MAX_AGE = 8 * 60 * 60;
 const ALLOW_PUBLIC = process.env.DSHD_GATEWAY_ALLOW_PUBLIC === '1';
+const URL_PREFIX = (process.env.DSHD_URL_PREFIX || '').replace(/\/$/, '');
+const GATEWAY_BIND = process.env.DSHD_GATEWAY_BIND || '127.0.0.1';
 
 const failures = new Map();
 let dshCookie = '';
@@ -335,7 +337,7 @@ button{width:100%;margin-top:18px;padding:12px;border:0;border-radius:9px;backgr
 <p>使用你的 DSM 账号登录。登录成功后会自动进入 AI 工作区，不需要复制 token。</p>
 ${error ? `<div class="err">${error.replace(/[<>&"]/g, (c) => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]))}</div>` : ''}
 ${starting ? '<div class="err">服务正在启动，请稍后重试。</div>' : ''}
-<form method="post" action="/__dshd/login">
+<form method="post" action="${URL_PREFIX}/__dshd/login">
 <label for="account">DSM 用户名</label><input id="account" name="account" autocomplete="username" required autofocus>
 <label for="passwd">DSM 密码</label><input id="passwd" name="passwd" type="password" autocomplete="current-password" required>
 <label for="otp">两步验证码（如已启用）</label><input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="可选">
@@ -422,25 +424,32 @@ function refreshDshCookie() {
     tokenUrl = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
     if (!tokenUrl) return;
     const u = new URL(tokenUrl);
-    const req = http.request({
-      hostname: '127.0.0.1',
-      port: DASH_PORT,
-      path: (u.pathname || '/') + (u.search || ''),
-      method: 'GET',
-      timeout: 8000,
-      headers: { Host: `127.0.0.1:${DASH_PORT}` },
-    }, (res) => {
-      const sc = res.headers['set-cookie'];
-      if (Array.isArray(sc) && sc.length) {
-        dshCookie = sc.map((x) => x.split(';')[0]).join('; ');
-        dshCookieAt = Date.now();
-        log('dsh session cookie refreshed');
-      }
-      res.resume();
-    });
-    req.on('timeout', () => req.destroy());
-    req.on('error', (e) => log('token exchange failed:', e.message));
-    req.end();
+    const exchange = (path, fallback) => {
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port: DASH_PORT,
+        path,
+        method: 'GET',
+        timeout: 8000,
+        headers: { Host: `127.0.0.1:${DASH_PORT}` },
+      }, (res) => {
+        const sc = res.headers['set-cookie'];
+        if (Array.isArray(sc) && sc.length) {
+          dshCookie = sc.map((x) => x.split(';')[0]).join('; ');
+          dshCookieAt = Date.now();
+          log('dsh session cookie refreshed');
+        } else if (fallback) {
+          exchange(fallback, null);
+        }
+        res.resume();
+      });
+      req.on('timeout', () => req.destroy());
+      req.on('error', (e) => log('token exchange failed:', e.message));
+      req.end();
+    };
+    // dsh may advertise the public subpath; try it, then the internal root.
+    const tokenQuery = u.search || '';
+    exchange((u.pathname || '/') + tokenQuery, '/?token=' + encodeURIComponent(u.searchParams.get('token') || ''));
   } catch (e) {
     log('token exchange unavailable:', e.message);
   }
@@ -477,6 +486,13 @@ function proxyHttp(req, res) {
   req.pipe(up);
 }
 
+function routePath(pathname) {
+  if (!URL_PREFIX) return pathname;
+  if (pathname === URL_PREFIX) return '/';
+  if (pathname.startsWith(URL_PREFIX + '/')) return pathname.slice(URL_PREFIX.length) || '/';
+  return pathname;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     if (!remoteAllowed(req)) {
@@ -485,13 +501,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const url = new URL(req.url, 'http://gateway.local');
-    if (url.pathname === '/__dshd/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
-    if (url.pathname === '/__dshd/logout') {
-      res.writeHead(302, { 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`, Location: '/' });
+    const route = routePath(url.pathname);
+    if (route === '/__dshd/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
+    if (route === '/__dshd/logout') {
+      res.writeHead(302, { 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`, Location: `${URL_PREFIX}/` });
       res.end();
       return;
     }
-    if (url.pathname === '/__dshd/login' && req.method === 'POST') {
+    if (route === '/__dshd/login' && req.method === 'POST') {
       const ip = req.socket.remoteAddress || 'unknown';
       if (!loginAllowed(ip)) { serveLogin(res, req, '尝试次数过多，请 5 分钟后再试。'); return; }
       const body = await readBody(req);
@@ -516,7 +533,7 @@ const server = http.createServer(async (req, res) => {
         const sso = await validateDsmSession(req);
         if (sso) { ssoRedirect(res, req, sso.user); return; }
       }
-      if (url.pathname === '/' || req.headers.accept?.includes('text/html')) serveLogin(res, req);
+      if (route === '/' || req.headers.accept?.includes('text/html')) serveLogin(res, req);
       else { res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('login required'); }
       return;
     }
@@ -558,7 +575,7 @@ if (!Number.isInteger(DASH_PORT) || !Number.isInteger(GATEWAY_PORT) || DASH_PORT
   log('invalid port configuration');
   process.exit(1);
 }
-server.listen(GATEWAY_PORT, '0.0.0.0', () => log(`gateway listening on 0.0.0.0:${GATEWAY_PORT} -> 127.0.0.1:${DASH_PORT}`));
+server.listen(GATEWAY_PORT, GATEWAY_BIND, () => log(`gateway listening on ${GATEWAY_BIND}:${GATEWAY_PORT} -> 127.0.0.1:${DASH_PORT} (prefix ${URL_PREFIX || '/'})`));
 refreshDshCookie();
 setInterval(refreshDshCookie, 30 * 1000).unref();
 process.on('SIGTERM', () => server.close(() => process.exit(0)));
