@@ -2,7 +2,7 @@
   "dshd.js": {
     "SYNO.SDS.Dshd.Application": {
       "type": "app",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "hidden": false,
       "allUsers": true,
       "allowMultiInstance": false,

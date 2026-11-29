@@ -349,7 +349,7 @@ ${starting ? '<div class="err">服务正在启动，请稍后重试。</div>' : 
 
 function serveLogin(res, req, error = '', starting = false) {
   const body = loginPage(error, starting);
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'" });
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'self'" });
   res.end(body);
 }
 
@@ -474,6 +474,8 @@ function proxyHttp(req, res) {
   }, (ur) => {
     const h = Object.assign({}, ur.headers);
     delete h['set-cookie'];
+    delete h['x-frame-options'];
+    h['x-frame-options'] = 'SAMEORIGIN';
     if (h.location && h.location.startsWith(`http://127.0.0.1:${DASH_PORT}`)) h.location = h.location.slice(`http://127.0.0.1:${DASH_PORT}`.length) || '/';
     res.writeHead(ur.statusCode || 502, h);
     ur.pipe(res);
