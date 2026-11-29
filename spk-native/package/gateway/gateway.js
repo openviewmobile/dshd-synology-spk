@@ -190,7 +190,51 @@ function readSynoPorts() {
   return ports;
 }
 
-function discoverBases() {
+function fetchText(url, timeout = 2500) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(url); } catch (e) { reject(e); return; }
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path: u.pathname + u.search,
+      method: 'GET',
+      timeout,
+      rejectUnauthorized: false,
+    }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { if (body.length < 65536) body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function redirectPorts() {
+  // The DSM web root on :80/:443 exposes a small redirect page with the
+  // configured HTTP/HTTPS ports. This covers custom DSM ports even when
+  // /etc/synoinfo.conf is unreadable.
+  const found = [];
+  for (const base of ['http://127.0.0.1', 'http://127.0.0.1:80', 'https://127.0.0.1', 'https://127.0.0.1:443']) {
+    try {
+      const r = await fetchText(base + '/');
+      const re = /name="(http|https)"\s+value="([0-9]+)"/g;
+      let m;
+      while ((m = re.exec(r.body || ''))) {
+        const port = Number(m[2]);
+        if (port >= 1 && port <= 65535) found.push({ port, scheme: m[1] === 'https' ? 'https' : 'http' });
+      }
+      if (found.length) break;
+    } catch (_) {}
+  }
+  return found;
+}
+
+async function discoverBases() {
   if (DSM_API_URL) {
     const bases = [DSM_API_URL];
     if (DSM_API_FALLBACK_URL && DSM_API_FALLBACK_URL !== DSM_API_URL) bases.push(DSM_API_FALLBACK_URL);
@@ -212,6 +256,9 @@ function discoverBases() {
   } catch (_) {}
 
   const ports = readSynoPorts();
+  for (const p of await redirectPorts()) {
+    if (!ports.some((x) => x.port === p.port && x.scheme === p.scheme)) ports.push(p);
+  }
   // Conventional DSM endpoints remain a fallback, never an assumption when
   // DSM_API_URL/DSM_HOST is configured.
   for (const p of [{ port: 5000, scheme: 'http' }, { port: 5001, scheme: 'https' }]) {
@@ -242,7 +289,7 @@ async function dsmLogin(account, passwd, otp) {
 
   // Explicit DSM_API_URL wins. Otherwise discover from DSM's port config and
   // the local host interfaces; never from an untrusted request Host header.
-  const bases = discoverBases();
+  const bases = await discoverBases();
   const paths = ['/webapi/entry.cgi', '/webapi/auth.cgi'];
   const versions = ['7', '6'];
   let lastError = `DSM authentication failed; tried ${bases.join(', ') || 'no endpoint'}`;

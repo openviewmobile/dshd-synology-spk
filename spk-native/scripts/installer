@@ -129,6 +129,13 @@ prepare_dirs() {
 
 do_init() {
   ensure_config || return 1
+  # 0.5.0 wrote the old loopback default into config.env. Treat it as legacy:
+  # auto-discovery now handles default/custom DSM ports and a gateway outside
+  # the NAS can still set DSM_API_URL explicitly.
+  if [ "$(config_value DSM_API_URL)" = "http://127.0.0.1:5000" ]; then
+    config_set DSM_API_URL ""
+    log "cleared legacy DSM_API_URL default; using auto-discovery"
+  fi
   migrate_legacy_config
   prepare_dirs || return 1
   printf 'state=stopped\nmessage=installed\nupdated=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$PKG_VAR/status"
